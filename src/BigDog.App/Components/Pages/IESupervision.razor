@@ -1,0 +1,293 @@
+@page "/ie-supervision"
+@implements IAsyncDisposable
+@inject IConfiguration Configuration
+@inject IHttpClientFactory HttpClientFactory
+@inject CoordinateTransformService CoordinateTransformService
+
+<PageTitle>IE Supervision</PageTitle>
+
+<h1>IE Supervision Dashboard</h1>
+
+<div class="card mb-3">
+    <div class="card-body py-2">
+        <div class="d-flex align-items-center gap-3 flex-wrap">
+            <span><strong>Gateway API:</strong> <span class="badge @GatewayBadgeClass">@GatewayStatusText</span></span>
+            <span><strong>Robot Link:</strong> <span class="badge @RobotBadgeClass">@_connectionStatus</span></span>
+            @if (_gatewayHealthLastSeenUtc is not null)
+            {
+                <span><strong>Last Telemetry:</strong> @_gatewayHealthLastSeenUtc.Value.ToLocalTime()</span>
+            }
+        </div>
+    </div>
+</div>
+
+@if (!string.IsNullOrWhiteSpace(_lastError))
+{
+    <div class="alert alert-warning">@_lastError</div>
+}
+
+<div class="card mb-3">
+    <div class="card-body">
+        <h5 class="card-title">Workflow Supervision</h5>
+        @if (_workflowMachines.Count == 0)
+        {
+            <p class="mb-0">No workflow data available.</p>
+        }
+        else
+        {
+            <table class="table table-sm">
+                <thead>
+                    <tr>
+                        <th>Machine</th>
+                        <th>Packing Point</th>
+                        <th>Delivery</th>
+                        <th>Checklist</th>
+                        <th>Status</th>
+                        <th>Last Update</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    @foreach (var machine in _workflowMachines)
+                    {
+                        <tr>
+                            <td>@machine.MachineId</td>
+                            <td>@machine.PackingPoint</td>
+                            <td>@machine.DeliveryPoint</td>
+                            <td>@(machine.ChecklistCompleted ? "Done" : "Pending")</td>
+                            <td><span class="badge @GetStatusBadgeClass(machine.WorkflowStatus)">@machine.WorkflowStatus</span></td>
+                            <td>@machine.LastUpdatedUtc.ToLocalTime()</td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        }
+    </div>
+</div>
+
+@if (_latestMap is { HasImage: true })
+{
+    <div class="card mt-3">
+        <div class="card-body">
+            <h5 class="card-title">Robot Map</h5>
+            <div style="position: relative; width:@MapWidthPx; height:@MapHeightPx; border: 1px solid #ced4da; overflow: hidden; background: #f8f9fa;">
+                <img src="@MapDataUrl" alt="Robot map" style="position:absolute; inset:0; width:100%; height:100%;" />
+                @if (MarkerStyle is not null)
+                {
+                    <div style="@MarkerStyle" title="Robot position"></div>
+                }
+            </div>
+        </div>
+    </div>
+}
+
+@if (_latestTelemetry is not null)
+{
+    <div class="card mt-3">
+        <div class="card-body">
+            <h5 class="card-title">Telemetry</h5>
+            <p class="mb-1"><strong>Battery:</strong> @_latestTelemetry.Battery%</p>
+            <p class="mb-1"><strong>State:</strong> @_latestTelemetry.EffectiveState</p>
+            <p class="mb-1"><strong>Pose:</strong> X=@_latestTelemetry.X, Y=@_latestTelemetry.Y, Theta=@_latestTelemetry.Theta</p>
+            <p class="mb-0"><strong>Error:</strong> @(_latestTelemetry.ErrorText ?? "none")</p>
+        </div>
+    </div>
+}
+
+@code {
+    private HubConnection? _hubConnection;
+    private RobotTelemetry? _latestTelemetry;
+    private RobotMapSnapshot? _latestMap;
+    private List<WorkflowMachineState> _workflowMachines = new();
+
+    private string _connectionStatus = "disconnected";
+    private string? _lastError;
+    private bool _gatewayApiReachable;
+    private DateTimeOffset? _gatewayHealthLastSeenUtc;
+    private CancellationTokenSource? _pollingCts;
+
+    protected override async Task OnInitializedAsync()
+    {
+        await LoadGatewayHealthAsync();
+        await LoadLatestTelemetryAsync();
+        await LoadLatestMapAsync();
+        await LoadWorkflowAsync();
+
+        var hubUrl = Configuration["Gateway:HubUrl"] ?? "http://localhost:5121/hubs/robot";
+        _hubConnection = new HubConnectionBuilder()
+            .WithUrl(hubUrl)
+            .WithAutomaticReconnect()
+            .Build();
+
+        _hubConnection.On<RobotTelemetry>("TelemetryUpdated", telemetry =>
+        {
+            _latestTelemetry = telemetry;
+            _lastError = null;
+            InvokeAsync(StateHasChanged);
+        });
+
+        _hubConnection.On<RobotMapSnapshot>("MapUpdated", snapshot =>
+        {
+            _latestMap = snapshot;
+            InvokeAsync(StateHasChanged);
+        });
+
+        _hubConnection.On<string, DateTimeOffset>("ConnectionStatusChanged", (status, timestamp) =>
+        {
+            _connectionStatus = status;
+            _gatewayHealthLastSeenUtc = timestamp;
+            InvokeAsync(StateHasChanged);
+        });
+
+        _hubConnection.On<string>("RobotError", message =>
+        {
+            _lastError = message;
+            InvokeAsync(StateHasChanged);
+        });
+
+        try
+        {
+            await _hubConnection.StartAsync();
+            StartPolling();
+        }
+        catch (Exception ex)
+        {
+            _lastError = $"Gateway hub unavailable: {ex.Message}";
+        }
+    }
+
+    private void StartPolling()
+    {
+        _pollingCts?.Dispose();
+        _pollingCts = new CancellationTokenSource();
+        var token = _pollingCts.Token;
+
+        _ = Task.Run(async () =>
+        {
+            using var timer = new PeriodicTimer(TimeSpan.FromSeconds(5));
+            while (!token.IsCancellationRequested && await timer.WaitForNextTickAsync(token))
+            {
+                await LoadGatewayHealthAsync();
+                await LoadWorkflowAsync();
+                await InvokeAsync(StateHasChanged);
+            }
+        }, token);
+    }
+
+    private async Task LoadWorkflowAsync()
+    {
+        try
+        {
+            var client = HttpClientFactory.CreateClient("GatewayApi");
+            var states = await client.GetFromJsonAsync<List<WorkflowMachineState>>("/api/workflow/machines");
+            _workflowMachines = states ?? new List<WorkflowMachineState>();
+        }
+        catch (HttpRequestException ex)
+        {
+            _lastError = $"Workflow unavailable: {ex.Message}";
+        }
+    }
+
+    private async Task LoadGatewayHealthAsync()
+    {
+        try
+        {
+            var client = HttpClientFactory.CreateClient("GatewayApi");
+            var health = await client.GetFromJsonAsync<GatewayHealthResponse>("/api/robot/health");
+            _gatewayApiReachable = true;
+            _gatewayHealthLastSeenUtc = health?.LastSeenUtc;
+        }
+        catch (HttpRequestException)
+        {
+            _gatewayApiReachable = false;
+            _gatewayHealthLastSeenUtc = null;
+        }
+    }
+
+    private async Task LoadLatestTelemetryAsync()
+    {
+        try
+        {
+            var client = HttpClientFactory.CreateClient("GatewayApi");
+            _latestTelemetry = await client.GetFromJsonAsync<RobotTelemetry>("/api/robot/telemetry/latest");
+        }
+        catch (HttpRequestException ex)
+        {
+            _lastError = $"Telemetry unavailable: {ex.Message}";
+        }
+    }
+
+    private async Task LoadLatestMapAsync()
+    {
+        try
+        {
+            var client = HttpClientFactory.CreateClient("GatewayApi");
+            _latestMap = await client.GetFromJsonAsync<RobotMapSnapshot>("/api/robot/map/latest");
+        }
+        catch (HttpRequestException ex)
+        {
+            _lastError = $"Map unavailable: {ex.Message}";
+        }
+    }
+
+    private static string GetStatusBadgeClass(string status)
+    {
+        return status switch
+        {
+            "waiting_checklist" => "text-bg-secondary",
+            "ready_to_call" => "text-bg-info",
+            "robot_called_to_packing" => "text-bg-primary",
+            "delivered_to_warehouse" => "text-bg-success",
+            _ => "text-bg-light"
+        };
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        if (_pollingCts is not null)
+        {
+            await _pollingCts.CancelAsync();
+            _pollingCts.Dispose();
+        }
+
+        if (_hubConnection is not null)
+        {
+            await _hubConnection.DisposeAsync();
+        }
+    }
+
+    private string GatewayStatusText => _gatewayApiReachable ? "reachable" : "unreachable";
+
+    private string GatewayBadgeClass => _gatewayApiReachable ? "text-bg-success" : "text-bg-danger";
+
+    private string RobotBadgeClass => _connectionStatus.Equals("connected", StringComparison.OrdinalIgnoreCase)
+        ? "text-bg-success"
+        : "text-bg-warning";
+
+    private string MapDataUrl
+        => _latestMap?.EffectiveImageBase64 is null
+            ? string.Empty
+            : $"data:image/png;base64,{_latestMap.EffectiveImageBase64}";
+
+    private string MapWidthPx => $"{Math.Max(_latestMap?.Width ?? 0, 320)}px";
+
+    private string MapHeightPx => $"{Math.Max(_latestMap?.Height ?? 0, 240)}px";
+
+    private string? MarkerStyle
+    {
+        get
+        {
+            var pose = CoordinateTransformService.TryToPixel(_latestTelemetry, _latestMap);
+            if (pose is null)
+            {
+                return null;
+            }
+
+            return $"position:absolute; left:{pose.Value.X - 6:0.##}px; top:{pose.Value.Y - 6:0.##}px; width:12px; height:12px; border-radius:50%; background:#dc3545; border:2px solid #fff; box-shadow:0 0 0 1px #000;";
+        }
+    }
+
+    private sealed class GatewayHealthResponse
+    {
+        public DateTimeOffset? LastSeenUtc { get; init; }
+    }
+}

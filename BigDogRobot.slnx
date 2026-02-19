@@ -1,0 +1,10 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/BigDog.App/BigDog.App.csproj" />
+    <Project Path="src/BigDog.Contracts/BigDog.Contracts.csproj" />
+    <Project Path="src/BigDog.Gateway/BigDog.Gateway.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/BigDog.Gateway.Tests/BigDog.Gateway.Tests.csproj" />
+  </Folder>
+</Solution>

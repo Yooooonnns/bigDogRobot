@@ -1,0 +1,130 @@
+@page "/"
+@inject IHttpClientFactory HttpClientFactory
+
+<PageTitle>Operator Workflow</PageTitle>
+
+<h1>Operator Workflow</h1>
+<p class="text-muted">4 packing points (M1-M4) and 1 delivery point (Warehouse). Robot call is enabled only after checklist completion.</p>
+
+@if (!string.IsNullOrWhiteSpace(_error))
+{
+    <div class="alert alert-warning">@_error</div>
+}
+
+@if (_machines.Count == 0)
+{
+    <p>Loading machine workflow...</p>
+}
+else
+{
+    <div class="row row-cols-1 row-cols-md-2 g-3">
+        @foreach (var machine in _machines)
+        {
+            <div class="col">
+                <div class="card h-100">
+                    <div class="card-body">
+                        <h5 class="card-title">Machine @machine.MachineId</h5>
+                        <p class="mb-1"><strong>Packing Point:</strong> @machine.PackingPoint</p>
+                        <p class="mb-1"><strong>Delivery Point:</strong> @machine.DeliveryPoint</p>
+                        <p class="mb-2"><strong>Status:</strong> <span class="badge @GetStatusBadgeClass(machine.WorkflowStatus)">@machine.WorkflowStatus</span></p>
+
+                        <div class="form-check mb-2">
+                            <input class="form-check-input"
+                                   type="checkbox"
+                                   checked="@machine.ChecklistCompleted"
+                                   disabled="@machine.ChecklistCompleted"
+                                   @onchange="async _ => await CompleteChecklistAsync(machine.MachineId)" />
+                            <label class="form-check-label">Checklist completed</label>
+                        </div>
+
+                        <div class="d-flex gap-2 flex-wrap">
+                            <button class="btn btn-primary btn-sm"
+                                    disabled="@(!machine.ChecklistCompleted)"
+                                    @onclick="async () => await CallRobotAsync(machine.MachineId)">
+                                Call Robot to Packing
+                            </button>
+
+                            <button class="btn btn-outline-secondary btn-sm"
+                                    disabled="@(!machine.ChecklistCompleted)"
+                                    @onclick="async () => await DeliverToWarehouseAsync(machine.MachineId)">
+                                Send to Warehouse
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        }
+    </div>
+}
+
+@code {
+    private List<WorkflowMachineState> _machines = new();
+    private string? _error;
+
+    protected override async Task OnInitializedAsync()
+    {
+        await LoadWorkflowAsync();
+    }
+
+    private async Task LoadWorkflowAsync()
+    {
+        try
+        {
+            var client = HttpClientFactory.CreateClient("GatewayApi");
+            var states = await client.GetFromJsonAsync<List<WorkflowMachineState>>("/api/workflow/machines");
+            _machines = states ?? new List<WorkflowMachineState>();
+            _error = null;
+        }
+        catch (HttpRequestException ex)
+        {
+            _error = $"Failed to load workflow: {ex.Message}";
+        }
+    }
+
+    private async Task CompleteChecklistAsync(string machineId)
+    {
+        await PostWorkflowActionAsync($"/api/workflow/{Uri.EscapeDataString(machineId)}/checklist/complete");
+    }
+
+    private async Task CallRobotAsync(string machineId)
+    {
+        await PostWorkflowActionAsync($"/api/workflow/{Uri.EscapeDataString(machineId)}/call-robot");
+    }
+
+    private async Task DeliverToWarehouseAsync(string machineId)
+    {
+        await PostWorkflowActionAsync($"/api/workflow/{Uri.EscapeDataString(machineId)}/deliver-warehouse");
+    }
+
+    private async Task PostWorkflowActionAsync(string path)
+    {
+        try
+        {
+            var client = HttpClientFactory.CreateClient("GatewayApi");
+            var response = await client.PostAsync(path, content: null);
+            if (!response.IsSuccessStatusCode)
+            {
+                _error = $"Workflow action failed with status {(int)response.StatusCode}.";
+                return;
+            }
+
+            await LoadWorkflowAsync();
+        }
+        catch (HttpRequestException ex)
+        {
+            _error = $"Workflow action failed: {ex.Message}";
+        }
+    }
+
+    private static string GetStatusBadgeClass(string status)
+    {
+        return status switch
+        {
+            "waiting_checklist" => "text-bg-secondary",
+            "ready_to_call" => "text-bg-info",
+            "robot_called_to_packing" => "text-bg-primary",
+            "delivered_to_warehouse" => "text-bg-success",
+            _ => "text-bg-light"
+        };
+    }
+}
