@@ -1,10 +1,50 @@
-@page "/"
+@page "/operator"
 @inject IHttpClientFactory HttpClientFactory
 
-<PageTitle>Operator Workflow</PageTitle>
+<PageTitle>MKC Robot call</PageTitle>
 
-<h1>Operator Workflow</h1>
-<p class="text-muted">4 packing points (M1-M4) and 1 delivery point (Warehouse). Robot call is enabled only after checklist completion.</p>
+<h1>MKC Robot call</h1>
+
+
+<div class="row g-2 mb-3">
+    <div class="col-6 col-md-3">
+        <div class="card">
+            <div class="card-body py-2">
+                <div class="small text-muted">Machines</div>
+                <div class="fs-5 fw-semibold">@_machines.Count</div>
+            </div>
+        </div>
+    </div>
+    <div class="col-6 col-md-3">
+        <div class="card">
+            <div class="card-body py-2">
+                <div class="small text-muted">Checklist Done</div>
+                <div class="fs-5 fw-semibold">@ChecklistDoneCount / @_machines.Count</div>
+            </div>
+        </div>
+    </div>
+    <div class="col-6 col-md-3">
+        <div class="card">
+            <div class="card-body py-2">
+                <div class="small text-muted">Robot Called</div>
+                <div class="fs-5 fw-semibold">@RobotCalledCount</div>
+            </div>
+        </div>
+    </div>
+    <div class="col-6 col-md-3">
+        <div class="card">
+            <div class="card-body py-2">
+                <div class="small text-muted">Delivered</div>
+                <div class="fs-5 fw-semibold">@DeliveredCount</div>
+            </div>
+        </div>
+    </div>
+</div>
+
+<div class="d-flex gap-2 mb-3">
+    <button class="btn btn-outline-primary btn-sm" @onclick="LoadDashboardAsync">Refresh</button>
+    <button class="btn btn-outline-danger btn-sm" @onclick="ResetShiftAsync">Reset Shift</button>
+</div>
 
 @if (!string.IsNullOrWhiteSpace(_error))
 {
@@ -28,42 +68,55 @@ else
                         <p class="mb-1"><strong>Delivery Point:</strong> @machine.DeliveryPoint</p>
                         <p class="mb-2"><strong>Status:</strong> <span class="badge @GetStatusBadgeClass(machine.WorkflowStatus)">@machine.WorkflowStatus</span></p>
 
-                        <div class="form-check mb-2">
-                            <input class="form-check-input"
-                                   type="checkbox"
-                                   checked="@machine.ChecklistCompleted"
-                                   disabled="@machine.ChecklistCompleted"
-                                   @onchange="async _ => await CompleteChecklistAsync(machine.MachineId)" />
-                            <label class="form-check-label">Checklist completed</label>
-                        </div>
-
                         <div class="d-flex gap-2 flex-wrap">
-                            <button class="btn btn-primary btn-sm"
-                                    disabled="@(!machine.ChecklistCompleted)"
-                                    @onclick="async () => await CallRobotAsync(machine.MachineId)">
-                                Call Robot to Packing
-                            </button>
-
-                            <button class="btn btn-outline-secondary btn-sm"
-                                    disabled="@(!machine.ChecklistCompleted)"
-                                    @onclick="async () => await DeliverToWarehouseAsync(machine.MachineId)">
-                                Send to Warehouse
-                            </button>
+                            <a class="btn btn-outline-dark btn-sm" href="@($"operator/machine-{Uri.EscapeDataString(machine.MachineId)}")">View Machine</a>
                         </div>
                     </div>
                 </div>
             </div>
         }
     </div>
+
+    <div class="card mt-3">
+        <div class="card-body">
+            <h5 class="card-title mb-3">Recent Workflow Activity</h5>
+            @if (_events.Count == 0)
+            {
+                <p class="mb-0 text-muted">No recent activity.</p>
+            }
+            else
+            {
+                <ul class="list-group list-group-flush">
+                    @foreach (var evt in _events.Take(8))
+                    {
+                        <li class="list-group-item px-0">
+                            <div class="d-flex justify-content-between">
+                                <span><strong>@(evt.MachineId ?? "SYSTEM")</strong> · @evt.Action</span>
+                                <small class="text-muted">@evt.TimestampUtc.ToLocalTime()</small>
+                            </div>
+                            <div class="text-muted small">@evt.Details</div>
+                        </li>
+                    }
+                </ul>
+            }
+        </div>
+    </div>
 }
 
 @code {
     private List<WorkflowMachineState> _machines = new();
+    private List<WorkflowEvent> _events = new();
     private string? _error;
 
     protected override async Task OnInitializedAsync()
     {
+        await LoadDashboardAsync();
+    }
+
+    private async Task LoadDashboardAsync()
+    {
         await LoadWorkflowAsync();
+        await LoadEventsAsync();
     }
 
     private async Task LoadWorkflowAsync()
@@ -81,19 +134,23 @@ else
         }
     }
 
-    private async Task CompleteChecklistAsync(string machineId)
+    private async Task LoadEventsAsync()
     {
-        await PostWorkflowActionAsync($"/api/workflow/{Uri.EscapeDataString(machineId)}/checklist/complete");
+        try
+        {
+            var client = HttpClientFactory.CreateClient("GatewayApi");
+            var events = await client.GetFromJsonAsync<List<WorkflowEvent>>("/api/workflow/events?limit=20");
+            _events = events ?? new List<WorkflowEvent>();
+        }
+        catch (HttpRequestException ex)
+        {
+            _error = $"Failed to load workflow events: {ex.Message}";
+        }
     }
 
-    private async Task CallRobotAsync(string machineId)
+    private async Task ResetShiftAsync()
     {
-        await PostWorkflowActionAsync($"/api/workflow/{Uri.EscapeDataString(machineId)}/call-robot");
-    }
-
-    private async Task DeliverToWarehouseAsync(string machineId)
-    {
-        await PostWorkflowActionAsync($"/api/workflow/{Uri.EscapeDataString(machineId)}/deliver-warehouse");
+        await PostWorkflowActionAsync("/api/workflow/reset");
     }
 
     private async Task PostWorkflowActionAsync(string path)
@@ -104,11 +161,12 @@ else
             var response = await client.PostAsync(path, content: null);
             if (!response.IsSuccessStatusCode)
             {
-                _error = $"Workflow action failed with status {(int)response.StatusCode}.";
+                var content = await response.Content.ReadAsStringAsync();
+                _error = $"Workflow action failed ({(int)response.StatusCode}): {content}";
                 return;
             }
 
-            await LoadWorkflowAsync();
+            await LoadDashboardAsync();
         }
         catch (HttpRequestException ex)
         {
@@ -127,4 +185,10 @@ else
             _ => "text-bg-light"
         };
     }
+
+    private int ChecklistDoneCount => _machines.Count(m => m.ChecklistCompleted);
+
+    private int RobotCalledCount => _machines.Count(m => string.Equals(m.WorkflowStatus, "robot_called_to_packing", StringComparison.OrdinalIgnoreCase));
+
+    private int DeliveredCount => _machines.Count(m => string.Equals(m.WorkflowStatus, "delivered_to_warehouse", StringComparison.OrdinalIgnoreCase));
 }

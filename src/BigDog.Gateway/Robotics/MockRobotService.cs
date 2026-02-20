@@ -6,9 +6,26 @@ namespace BigDog.Gateway.Robotics;
 
 public sealed class MockRobotService : BackgroundService, IRobotCommandService, IRobotStateProvider
 {
+    private const double MapResolution = 0.01;
+    private const int MapWidth = 1200;
+    private const int MapHeight = 700;
+
     private readonly IHubContext<RobotHub, IRobotHubClient> _hubContext;
     private readonly ILogger<MockRobotService> _logger;
-    private readonly Random _random = new();
+    private readonly SemaphoreSlim _movementLock = new(1, 1);
+    private readonly Dictionary<string, (double X, double Y)> _namedPoints = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["PACKING_LINQUAN"] = (2.0, 3.5),
+        ["PACKING_ZETA2"] = (4.1, 3.5),
+        ["PACKING_ZETA1"] = (6.2, 3.5),
+        ["PACKING_OMEGA"] = (8.3, 3.5),
+        ["WAREHOUSE"] = (16.5, 3.5),
+        ["SOUS_TRAITANCE_SATELLITE"] = (16.5, 3.5),
+        ["CHARGING_STATION"] = (2.0, 5.7)
+    };
+
+    private string? _activeDestinationName;
+    private (double X, double Y)? _activeTarget;
 
     public MockRobotService(IHubContext<RobotHub, IRobotHubClient> hubContext, ILogger<MockRobotService> logger)
     {
@@ -36,7 +53,7 @@ public sealed class MockRobotService : BackgroundService, IRobotCommandService, 
         while (!stoppingToken.IsCancellationRequested)
         {
             LastRobotMessageAt = DateTimeOffset.UtcNow;
-            LatestTelemetry = BuildNextTelemetry(LatestTelemetry!);
+            LatestTelemetry = await BuildNextTelemetryAsync(LatestTelemetry!, stoppingToken);
 
             await _hubContext.Clients.All.TelemetryUpdated(LatestTelemetry);
             await Task.Delay(1000, stoppingToken);
@@ -47,7 +64,24 @@ public sealed class MockRobotService : BackgroundService, IRobotCommandService, 
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(pointName);
 
-        LatestTelemetry = LatestTelemetry with
+        if (!_namedPoints.TryGetValue(pointName, out var target))
+        {
+            throw new InvalidOperationException($"Unknown destination point '{pointName}'.");
+        }
+
+        await _movementLock.WaitAsync(cancellationToken);
+        try
+        {
+            _activeTarget = target;
+            _activeDestinationName = pointName;
+        }
+        finally
+        {
+            _movementLock.Release();
+        }
+
+        var current = LatestTelemetry ?? BuildInitialTelemetry();
+        LatestTelemetry = current with
         {
             State = "navigating",
             Status = "navigating"
@@ -59,10 +93,22 @@ public sealed class MockRobotService : BackgroundService, IRobotCommandService, 
 
     public async Task ChargeAsync(CancellationToken cancellationToken = default)
     {
-        LatestTelemetry = LatestTelemetry with
+        await _movementLock.WaitAsync(cancellationToken);
+        try
         {
-            State = "charging",
-            Status = "charging"
+            _activeTarget = _namedPoints["CHARGING_STATION"];
+            _activeDestinationName = "CHARGING_STATION";
+        }
+        finally
+        {
+            _movementLock.Release();
+        }
+
+        var current = LatestTelemetry ?? BuildInitialTelemetry();
+        LatestTelemetry = current with
+        {
+            State = "navigating",
+            Status = "navigating"
         };
 
         await _hubContext.Clients.All.TelemetryUpdated(LatestTelemetry);
@@ -84,7 +130,7 @@ public sealed class MockRobotService : BackgroundService, IRobotCommandService, 
         Type = "status",
         Battery = 86,
         X = 2.0,
-        Y = 1.8,
+        Y = 5.7,
         Theta = 0.1,
         State = "idle",
         Status = "idle",
@@ -92,42 +138,77 @@ public sealed class MockRobotService : BackgroundService, IRobotCommandService, 
         ErrorText = null
     };
 
-    private RobotTelemetry BuildNextTelemetry(RobotTelemetry current)
+    private async Task<RobotTelemetry> BuildNextTelemetryAsync(RobotTelemetry current, CancellationToken cancellationToken)
     {
-        var dx = (_random.NextDouble() - 0.5) * 0.12;
-        var dy = (_random.NextDouble() - 0.5) * 0.12;
-        var heading = current.Theta + (_random.NextDouble() - 0.5) * 0.08;
-
-        var batteryDrop = _random.NextDouble() < 0.12 ? 1 : 0;
-        var nextBattery = Math.Max(25, current.Battery - batteryDrop);
-
-        var state = current.EffectiveState;
-        if (state == "charging" && _random.NextDouble() < 0.2)
+        await _movementLock.WaitAsync(cancellationToken);
+        try
         {
-            state = "idle";
+            if (_activeTarget is null)
+            {
+                return current with
+                {
+                    State = "idle",
+                    Status = "idle"
+                };
+            }
+
+            var target = _activeTarget.Value;
+            var dx = target.X - current.X;
+            var dy = target.Y - current.Y;
+            var distance = Math.Sqrt((dx * dx) + (dy * dy));
+
+            if (distance <= 0.08)
+            {
+                _activeTarget = null;
+
+                var arrivedState = string.Equals(_activeDestinationName, "CHARGING_STATION", StringComparison.OrdinalIgnoreCase)
+                    ? "charging"
+                    : "idle";
+
+                return current with
+                {
+                    X = target.X,
+                    Y = target.Y,
+                    Theta = Math.Atan2(dy, dx),
+                    State = arrivedState,
+                    Status = arrivedState,
+                    Battery = Math.Clamp(current.Battery + (arrivedState == "charging" ? 2 : 0), 20, 100),
+                    ErrorCode = 0,
+                    ErrorText = null
+                };
+            }
+
+            const double speedPerTick = 0.55;
+            var step = Math.Min(speedPerTick, distance);
+            var unitX = dx / distance;
+            var unitY = dy / distance;
+
+            return current with
+            {
+                X = Math.Clamp(current.X + (unitX * step), 0.2, 19.0),
+                Y = Math.Clamp(current.Y + (unitY * step), 0.2, 6.8),
+                Theta = Math.Atan2(dy, dx),
+                State = "navigating",
+                Status = "navigating",
+                Battery = Math.Max(20, current.Battery - 1),
+                ErrorCode = 0,
+                ErrorText = null
+            };
         }
-
-        return current with
+        finally
         {
-            X = Math.Clamp(current.X + dx, 0.2, 9.5),
-            Y = Math.Clamp(current.Y + dy, 0.2, 5.5),
-            Theta = heading,
-            Battery = nextBattery,
-            State = state,
-            Status = state,
-            ErrorCode = 0,
-            ErrorText = null
-        };
+            _movementLock.Release();
+        }
     }
 
     private static RobotMapSnapshot BuildDefaultMapSnapshot() => new()
     {
         Type = "map",
-        Width = 960,
-        Height = 540,
-        Resolution = 0.02,
+        Width = MapWidth,
+        Height = MapHeight,
+        Resolution = MapResolution,
         OriginX = 0,
         OriginY = 0,
-        ImageBase64 = "iVBORw0KGgoAAAANSUhEUgAAA+AAAAIcCAIAAADYuRu2AAAKSElEQVR4nO3WMQEAIAzAMMC/5+GAlx6Jgh7dM8sAAAAA4Nn5PgAA4K0MCAAAgGQDAAAg2QAAAEg2AAAAkQ0AAIBkAwAAINkAAABINgAAAJENAACAZAMAACDZAAAASDYAAACRDQAAgGQDAAAg2QAAAEg2AAAAkQ0AAIBkAwAAINkAAABINgAAAJENAACAZAMAACDZAAAASDYAAACRDQAAgGQDAAAg2QAAAEg2AAAAkQ0AAIBkAwAAINkAAABINgAAAJENAACAZAMAACDZAAAASDYAAACRDQAAgGQDAAAg2QAAAEg2AAAAkQ0AAIBkAwAAINkAAABINgAAAJENAACAZAMAACDZAAAASDYAAACRDQAAgGQDAAAg2QAAAEg2AAAAkQ0AAIBkAwAAINkAAABINgAAAJENAACAZAMAACDZAAAASDYAAACRDQAAgGQDAAAg2QAAAEg2AAAAkQ0AAIBkAwAAINkAAABINgAAAJENAACAZAMAACDZAAAASDYAAACRDQAAgGQDAAAg2QAAAEg2AAAAkQ0AAIBkAwAAINkAAABINgAAAJENAACAZAMAACDZAAAASDYAAACRDQAAgGQDAAAg2QAAAEg2AAAAkQ0AAIBkAwAAINkAAABINgAAAJENAACAZAMAACDZAAAASDYAAACRDQAAgGQDAAAg2QAAAEg2AAAAkQ0AAIBkAwAAINkAAABINgAAAJENAACAZAMAACDZAAAASDYAAACRDQAAgGQDAAAg2QAAAEg2AAAAkQ0AAIBkAwAAINkAAABINgAAAJENAACAZAMAACDZAAAASDYAAACRDQAAgGQDAAAg2QAAAEg2AAAAkQ0AAIBkAwAAINkAAABINgAAAJENAACAZAMAACDZAAAASDYAAACRDQAAgGQDAAAg2QAAAEg2AAAAkQ0AAIBkAwAAINkAAABINgAAAJENAACAZAMAACDZAAAASDYAAACRDQAAgGQDAAAg2QAAAEg2AAAAkQ0AAIBkAwAAINkAAABINgAAAJENAACAZAMAACDZAAAASDYAAACRDQAAgGQDAAAg2QAAAEg2AAAAkQ0AAIBkAwAAINkAAABINgAAAJENAACAZAMAACDZAAAASDYAAACRDQAAgGQDAAAg2QAAAEg2AAAAkQ0AAIBkAwAAINkAAABINgAAAJENAACAZAMAACDZAAAASDYAAACRDQAAgGQDAAAg2QAAAEg2AAAAkQ0AAIBkAwAAINkAAABINgAAAJENAACAZAMAACDZAAAASDYAAACRDQAAgGQDAAAg2QAAAEg2AAAAkQ0AAIBkAwAAINkAAABINgAAAJENAACAZAMAACDZAAAASDYAAACRDQAAgGQDAAAg2QAAAEg2AAAAkQ0AAIBkAwAAINkAAABINgAAAJENAACAZAMAACDZAAAASDYAAACRDQAAgGQDAAAg2QAAAEg2AAAAkQ0AAIBkAwAAINkAAABINgAAAJENAACAZAMAACDZAAAASDYAAACRDQAAgGQDAAAg2QAAAEg2AAAAkQ0AAIBkAwAAINkAAABINgAAAJENAACAZAMAACDZAAAASDYAAACRDQAAgGQDAAAg2QAAAEg2AAAAkQ0AAIBkAwAAINkAAABINgAAAJENAACAZAMAACDZAAAASDYAAACRDQAAgGQDAAAg2QAAAEg2AAAAkQ0AAIBkAwAAINkAAABINgAAAJENAACAZAMAACDZAAAASDYAAACRDQAAgGQDAAAg2QAAAEg2AAAAkQ0AAIBkAwAAINkAAABINgAAAJENAACAZAMAACDZAAAASDYAAACRDQAAgGQDAAAg2QAAAEg2AAAAkQ0AAIBkAwAAINkAAABINgAAAJENAACAZAMAACDZAAAASDYAAACRDQAAgGQDAAAg2QAAAEg2AAAAkQ0AAIBkAwAAINkAAABINgAAAJENAACAZAMAACDZAAAASDYAAACRDQAAgGQDAAAg2QAAAEg2AAAAkQ0AAIBkAwAAINkAAABINgAAAJENAACAZAMAACDZAAAASDYAAACRDQAAgGQDAAAg2QAAAEg2AAAAkQ0AAIBkAwAAINkAAABINgAAAJENAACAZAMAACDZAAAASDYAAACRDQAAgGQDAAAg2QAAAEg2AAAAkQ0AAIBkAwAAINkAAABINgAAAJENAACAZAMAACDZAAAASDYAAACRDQAAgGQDAAAg2QAAAEg2AAAAkQ0AAIBkAwAAINkAAABINgAAAJENAACAZAMAACDZAAAASDYAAACRDQAAgGQDAAAg2QAAAEg2AAAAkQ0AAIBkAwAAINkAAABINgAAAJENAACAZAMAACDZAAAASDYAAACRDQAAgGQDAAAg2QAAAEg2AAAAkQ0AAIBkAwAAINkAAABINgAAAJENAACAZAMAACDZAAAASDYAAACRDQAAgGQDAAAg2QAAAEg2AAAAkQ0AAIBkAwAAINkAAABINgAAAJENAACAZAMAACDZAAAASDYAAACRDQAAgGQDAAAg2QAAAEg2AAAAkQ0AAIBkAwAAINkAAABINgAAAJENAACAZAMAACDZAAAASDYAAACRDQAAgGQDAAAg2QAAAEg2AAAAkQ0AAIBkAwAAINkAAABINgAAAJENAACAZAMAACDZAAAASDYAAACRDQAAgGQDAAAg2QAAAEg2AAAAkQ0AAIBkAwAAINkAAABINgAAAJENAACAZAMAACDZAAAASDYAAACRDQAAgGQDAAAg2QAAAOfvAv7eFj9lJrFYAAAAAElFTkSuQmCC"
+        ImageBase64 = null
     };
 }

@@ -1,12 +1,48 @@
+@page "/"
 @page "/ie-supervision"
 @implements IAsyncDisposable
 @inject IConfiguration Configuration
 @inject IHttpClientFactory HttpClientFactory
 @inject CoordinateTransformService CoordinateTransformService
 
-<PageTitle>IE Supervision</PageTitle>
+<PageTitle>MKC Supervision dashboard</PageTitle>
 
-<h1>IE Supervision Dashboard</h1>
+<h1>MKC Supervision dashboard</h1>
+
+<div class="row g-2 mb-3">
+    <div class="col-6 col-md-3">
+        <div class="card">
+            <div class="card-body py-2">
+                <div class="small text-muted">Machines</div>
+                <div class="fs-5 fw-semibold">@_workflowMachines.Count</div>
+            </div>
+        </div>
+    </div>
+    <div class="col-6 col-md-3">
+        <div class="card">
+            <div class="card-body py-2">
+                <div class="small text-muted">Ready To Call</div>
+                <div class="fs-5 fw-semibold">@CountByStatus("ready_to_call")</div>
+            </div>
+        </div>
+    </div>
+    <div class="col-6 col-md-3">
+        <div class="card">
+            <div class="card-body py-2">
+                <div class="small text-muted">Called</div>
+                <div class="fs-5 fw-semibold">@CountByStatus("robot_called_to_packing")</div>
+            </div>
+        </div>
+    </div>
+    <div class="col-6 col-md-3">
+        <div class="card">
+            <div class="card-body py-2">
+                <div class="small text-muted">Delivered</div>
+                <div class="fs-5 fw-semibold">@CountByStatus("delivered_to_warehouse")</div>
+            </div>
+        </div>
+    </div>
+</div>
 
 <div class="card mb-3">
     <div class="card-body py-2">
@@ -17,6 +53,7 @@
             {
                 <span><strong>Last Telemetry:</strong> @_gatewayHealthLastSeenUtc.Value.ToLocalTime()</span>
             }
+            <button class="btn btn-outline-primary btn-sm ms-auto" @onclick="RefreshNowAsync">Refresh now</button>
         </div>
     </div>
 </div>
@@ -27,8 +64,28 @@
 }
 
 <div class="card mb-3">
+    <div class="card-body d-flex justify-content-between align-items-center flex-wrap gap-2">
+        <div>
+            <h5 class="card-title mb-1">Mode</h5>
+            <div class="text-muted small">Dashboard is read-only. Robot live internals are visible in Robot Supervision mode.</div>
+        </div>
+        <a class="btn btn-outline-dark btn-sm" href="/robot-supervision">Enter Robot Supervision</a>
+    </div>
+</div>
+
+<div class="card mb-3">
     <div class="card-body">
-        <h5 class="card-title">Workflow Supervision</h5>
+        <div class="d-flex justify-content-between align-items-center mb-2">
+            <h5 class="card-title mb-0">Workflow Supervision</h5>
+            <select class="form-select form-select-sm" style="width:240px" @bind="_statusFilter">
+                <option value="all">All statuses</option>
+                <option value="waiting_checklist">waiting_checklist</option>
+                <option value="ready_to_call">ready_to_call</option>
+                <option value="robot_called_to_packing">robot_called_to_packing</option>
+                <option value="delivered_to_warehouse">delivered_to_warehouse</option>
+            </select>
+        </div>
+
         @if (_workflowMachines.Count == 0)
         {
             <p class="mb-0">No workflow data available.</p>
@@ -44,10 +101,11 @@
                         <th>Checklist</th>
                         <th>Status</th>
                         <th>Last Update</th>
+                        <th></th>
                     </tr>
                 </thead>
                 <tbody>
-                    @foreach (var machine in _workflowMachines)
+                    @foreach (var machine in FilteredMachines)
                     {
                         <tr>
                             <td>@machine.MachineId</td>
@@ -56,6 +114,7 @@
                             <td>@(machine.ChecklistCompleted ? "Done" : "Pending")</td>
                             <td><span class="badge @GetStatusBadgeClass(machine.WorkflowStatus)">@machine.WorkflowStatus</span></td>
                             <td>@machine.LastUpdatedUtc.ToLocalTime()</td>
+                            <td><a class="btn btn-outline-dark btn-sm" href="@($"ie-supervision/machine-{Uri.EscapeDataString(machine.MachineId)}")">View</a></td>
                         </tr>
                     }
                 </tbody>
@@ -64,42 +123,119 @@
     </div>
 </div>
 
-@if (_latestMap is { HasImage: true })
-{
-    <div class="card mt-3">
-        <div class="card-body">
-            <h5 class="card-title">Robot Map</h5>
-            <div style="position: relative; width:@MapWidthPx; height:@MapHeightPx; border: 1px solid #ced4da; overflow: hidden; background: #f8f9fa;">
-                <img src="@MapDataUrl" alt="Robot map" style="position:absolute; inset:0; width:100%; height:100%;" />
-                @if (MarkerStyle is not null)
+<div class="card mb-3">
+    <div class="card-body">
+        <h5 class="card-title">Recent Activity (Machines & Calls)</h5>
+        @if (_events.Count == 0)
+        {
+            <p class="mb-0 text-muted">No recent workflow events.</p>
+        }
+        else
+        {
+            <ul class="list-group list-group-flush">
+                @foreach (var evt in _events.Take(10))
                 {
-                    <div style="@MarkerStyle" title="Robot position"></div>
+                    <li class="list-group-item px-0">
+                        <div class="d-flex justify-content-between">
+                            <span><strong>@(evt.MachineId ?? "SYSTEM")</strong> · @evt.Action</span>
+                            <small class="text-muted">@evt.TimestampUtc.ToLocalTime()</small>
+                        </div>
+                        <div class="small text-muted">@evt.Status @if (!string.IsNullOrWhiteSpace(evt.Details)) { <span>- @evt.Details</span> }</div>
+                    </li>
                 }
-            </div>
-        </div>
+            </ul>
+        }
     </div>
-}
+</div>
 
-@if (_latestTelemetry is not null)
-{
-    <div class="card mt-3">
-        <div class="card-body">
-            <h5 class="card-title">Telemetry</h5>
-            <p class="mb-1"><strong>Battery:</strong> @_latestTelemetry.Battery%</p>
-            <p class="mb-1"><strong>State:</strong> @_latestTelemetry.EffectiveState</p>
-            <p class="mb-1"><strong>Pose:</strong> X=@_latestTelemetry.X, Y=@_latestTelemetry.Y, Theta=@_latestTelemetry.Theta</p>
-            <p class="mb-0"><strong>Error:</strong> @(_latestTelemetry.ErrorText ?? "none")</p>
-        </div>
+<div class="card mb-3">
+    <div class="card-body">
+        <h5 class="card-title">Call Frequency by Machine</h5>
+        @if (!CallFrequency.Any())
+        {
+            <p class="mb-0 text-muted">No robot call data yet.</p>
+        }
+        else
+        {
+            foreach (var item in CallFrequency)
+            {
+                <div class="mb-2">
+                    <div class="d-flex justify-content-between">
+                        <span>@item.MachineId</span>
+                        <span class="text-muted">@item.Count call(s)</span>
+                    </div>
+                    <div class="progress" role="progressbar" aria-valuemin="0" aria-valuemax="@MaxCallFrequency" aria-valuenow="@item.Count">
+                        <div class="progress-bar" style="width:@GetFrequencyWidth(item.Count)"></div>
+                    </div>
+                </div>
+            }
+        }
     </div>
-}
+</div>
+
+<div class="card mb-3">
+    <div class="card-body">
+        <h5 class="card-title">Operator Presence & History</h5>
+        @if (!MachineOperatorSummary.Any())
+        {
+            <p class="mb-0 text-muted">No operator activity available.</p>
+        }
+        else
+        {
+            <table class="table table-sm mb-0">
+                <thead>
+                    <tr>
+                        <th>Machine</th>
+                        <th>Current Operator</th>
+                        <th>Operator History</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    @foreach (var row in MachineOperatorSummary)
+                    {
+                        <tr>
+                            <td>@row.MachineId</td>
+                            <td>@(row.CurrentOperator ?? "-")</td>
+                            <td>@(row.History.Count == 0 ? "-" : string.Join(", ", row.History))</td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        }
+    </div>
+</div>
+
+<div class="card mb-3">
+    <div class="card-body">
+        <h5 class="card-title">Delivered Packages (Box ID)</h5>
+        @if (!DeliveredBoxes.Any())
+        {
+            <p class="mb-0 text-muted">No delivered box IDs captured yet.</p>
+        }
+        else
+        {
+            <ul class="list-group list-group-flush">
+                @foreach (var box in DeliveredBoxes)
+                {
+                    <li class="list-group-item px-0 d-flex justify-content-between">
+                        <span>@box.BoxId</span>
+                        <span class="text-muted">@box.MachineId · @box.Timestamp.ToLocalTime()</span>
+                    </li>
+                }
+            </ul>
+        }
+    </div>
+</div>
 
 @code {
     private HubConnection? _hubConnection;
     private RobotTelemetry? _latestTelemetry;
     private RobotMapSnapshot? _latestMap;
     private List<WorkflowMachineState> _workflowMachines = new();
+    private List<WorkflowEvent> _events = new();
 
     private string _connectionStatus = "disconnected";
+    private string _statusFilter = "all";
     private string? _lastError;
     private bool _gatewayApiReachable;
     private DateTimeOffset? _gatewayHealthLastSeenUtc;
@@ -111,6 +247,7 @@
         await LoadLatestTelemetryAsync();
         await LoadLatestMapAsync();
         await LoadWorkflowAsync();
+        await LoadEventsAsync();
 
         var hubUrl = Configuration["Gateway:HubUrl"] ?? "http://localhost:5121/hubs/robot";
         _hubConnection = new HubConnectionBuilder()
@@ -168,9 +305,19 @@
             {
                 await LoadGatewayHealthAsync();
                 await LoadWorkflowAsync();
+                await LoadEventsAsync();
                 await InvokeAsync(StateHasChanged);
             }
         }, token);
+    }
+
+    private async Task RefreshNowAsync()
+    {
+        await LoadGatewayHealthAsync();
+        await LoadLatestTelemetryAsync();
+        await LoadLatestMapAsync();
+        await LoadWorkflowAsync();
+        await LoadEventsAsync();
     }
 
     private async Task LoadWorkflowAsync()
@@ -184,6 +331,20 @@
         catch (HttpRequestException ex)
         {
             _lastError = $"Workflow unavailable: {ex.Message}";
+        }
+    }
+
+    private async Task LoadEventsAsync()
+    {
+        try
+        {
+            var client = HttpClientFactory.CreateClient("GatewayApi");
+            var events = await client.GetFromJsonAsync<List<WorkflowEvent>>("/api/workflow/events?limit=20");
+            _events = events ?? new List<WorkflowEvent>();
+        }
+        catch (HttpRequestException ex)
+        {
+            _lastError = $"Events unavailable: {ex.Message}";
         }
     }
 
@@ -263,28 +424,91 @@
         ? "text-bg-success"
         : "text-bg-warning";
 
-    private string MapDataUrl
-        => _latestMap?.EffectiveImageBase64 is null
-            ? string.Empty
-            : $"data:image/png;base64,{_latestMap.EffectiveImageBase64}";
+    private IEnumerable<WorkflowMachineState> FilteredMachines
+        => _statusFilter == "all"
+            ? _workflowMachines
+            : _workflowMachines.Where(m => string.Equals(m.WorkflowStatus, _statusFilter, StringComparison.OrdinalIgnoreCase));
 
-    private string MapWidthPx => $"{Math.Max(_latestMap?.Width ?? 0, 320)}px";
+    private int CountByStatus(string status)
+        => _workflowMachines.Count(m => string.Equals(m.WorkflowStatus, status, StringComparison.OrdinalIgnoreCase));
 
-    private string MapHeightPx => $"{Math.Max(_latestMap?.Height ?? 0, 240)}px";
+    private IReadOnlyList<(string MachineId, int Count)> CallFrequency
+        => _events
+            .Where(e => string.Equals(e.Action, "robot_called", StringComparison.OrdinalIgnoreCase))
+            .Where(e => !string.IsNullOrWhiteSpace(e.MachineId))
+            .GroupBy(e => e.MachineId!, StringComparer.OrdinalIgnoreCase)
+            .Select(g => (MachineId: g.Key, Count: g.Count()))
+            .OrderByDescending(x => x.Count)
+            .ThenBy(x => x.MachineId, StringComparer.OrdinalIgnoreCase)
+            .ToList();
 
-    private string? MarkerStyle
-    {
-        get
-        {
-            var pose = CoordinateTransformService.TryToPixel(_latestTelemetry, _latestMap);
-            if (pose is null)
+    private int MaxCallFrequency => Math.Max(1, CallFrequency.Select(x => x.Count).DefaultIfEmpty(1).Max());
+
+    private string GetFrequencyWidth(int count)
+        => $"{Math.Clamp((int)Math.Round((double)count * 100 / MaxCallFrequency), 0, 100)}%";
+
+    private IReadOnlyList<(string MachineId, string? CurrentOperator, List<string> History)> MachineOperatorSummary
+        => _workflowMachines
+            .OrderBy(m => m.MachineId, StringComparer.OrdinalIgnoreCase)
+            .Select(machine =>
             {
-                return null;
+                var history = _events
+                    .Where(e => string.Equals(e.MachineId, machine.MachineId, StringComparison.OrdinalIgnoreCase))
+                    .Select(e => ParseEventMetadata(e.Details).OperatorId)
+                    .Where(x => !string.IsNullOrWhiteSpace(x))
+                    .Select(x => x!)
+                    .Distinct(StringComparer.OrdinalIgnoreCase)
+                    .ToList();
+
+                return (MachineId: machine.MachineId, CurrentOperator: machine.CurrentOperatorId, History: history);
+            })
+            .ToList();
+
+    private IReadOnlyList<(string MachineId, string BoxId, DateTimeOffset Timestamp)> DeliveredBoxes
+        => _events
+            .Select(e => new { Event = e, Meta = ParseEventMetadata(e.Details) })
+            .Where(x => !string.IsNullOrWhiteSpace(x.Meta.BoxId) && !string.Equals(x.Meta.BoxId, "n/a", StringComparison.OrdinalIgnoreCase))
+            .Select(x => (x.Event.MachineId ?? "unknown", x.Meta.BoxId!, x.Event.TimestampUtc))
+            .OrderByDescending(x => x.TimestampUtc)
+            .Take(20)
+            .ToList();
+
+    private static EventMetadata ParseEventMetadata(string? details)
+    {
+        if (string.IsNullOrWhiteSpace(details))
+        {
+            return new EventMetadata(null, null);
+        }
+
+        string? operatorId = null;
+        string? boxId = null;
+
+        var segments = details.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        foreach (var segment in segments)
+        {
+            var separatorIndex = segment.IndexOf('=');
+            if (separatorIndex <= 0 || separatorIndex == segment.Length - 1)
+            {
+                continue;
             }
 
-            return $"position:absolute; left:{pose.Value.X - 6:0.##}px; top:{pose.Value.Y - 6:0.##}px; width:12px; height:12px; border-radius:50%; background:#dc3545; border:2px solid #fff; box-shadow:0 0 0 1px #000;";
+            var key = segment[..separatorIndex].Trim();
+            var value = segment[(separatorIndex + 1)..].Trim();
+
+            if (key.Equals("operator", StringComparison.OrdinalIgnoreCase))
+            {
+                operatorId = value;
+            }
+            else if (key.Equals("box", StringComparison.OrdinalIgnoreCase))
+            {
+                boxId = value;
+            }
         }
+
+        return new EventMetadata(operatorId, boxId);
     }
+
+    private sealed record EventMetadata(string? OperatorId, string? BoxId);
 
     private sealed class GatewayHealthResponse
     {

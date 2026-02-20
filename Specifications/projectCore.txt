@@ -1,0 +1,143 @@
+1. System Architecture
+Do not connect your mobile/web app directly to the robot. Instead, use a 3-Tier Architecture where your .NET Server acts as the "Middleman" (Middleware).
+
+Tier 1: The Robot (Reeman Big Dog)
+
+Runs its internal Linux/ROS and Android systems.
+
+Exposes a local TCP Server (usually on Port 31001 or 8080) that accepts JSON strings.
+
+Tier 2: The Server (Your .NET Core Backend)
+
+Runs a background service (e.g., .NET Worker Service or IHostedService).
+
+Maintains a persistent TcpClient connection to the robot to poll data every ~500ms.
+
+Hosts a SignalR Hub to broadcast this data in real-time to your front-end.
+
+Tier 3: The Platform (Your App UI)
+
+Can be a Web App (Blazor, React, Angular) or Desktop App (WPF, MAUI).
+
+Listens to the SignalR stream to animate the robot on a map and display battery life.
+
+2. Communication Specifications
+To make this work, your .NET server will establish a TCP Socket Connection to the robot. Reeman's Open SDK communicates via JSON payloads encoded in UTF-8 over this TCP connection.
+
+A. Data Models (C# Classes)
+You will need Copilot to generate C# classes to deserialize the robot's JSON responses. The core data you will track includes:
+
+Real-time Status (Telemetry):
+
+battery: (int) 0-100%
+
+x: (float) Current X coordinate on the SLAM map (in meters)
+
+y: (float) Current Y coordinate on the SLAM map (in meters)
+
+theta: (float) Rotation/heading angle
+
+status: (string) e.g., "idle", "navigating", "charging", "error"
+
+error_code: (int) 0 for OK.
+
+B. Core API Commands (JSON to send via TCP)
+Your .NET TcpClient will write these JSON strings to the NetworkStream:
+
+Get Status (Polling): {"type": "get_state"}
+
+Download Map (Done once on startup): {"type": "download_map"} (Returns base64 image data).
+
+Send to Location: {"type": "reach_point", "name": "Point_A"}
+
+Go Charge: {"type": "charge"}
+
+3. Required Official Documentation
+Before you start coding, you must have the exact API specifications for your firmware version. You will need to obtain the following documents (usually found on the USB drive included with the robot, or by emailing Reeman support at service@reeman.cn):
+
+Reeman Open SDK Protocol Manual (PDF): This contains the exact TCP port number, JSON keys, and heartbeat requirements.
+
+Reeman Error Code List (Excel/PDF): You need this to map error integers (e.g., Error 102) to human-readable text in your .NET app (e.g., "Emergency Stop Pressed").
+
+Map Coordinate Guide: Explains how their X/Y coordinate system maps to the origin (0,0) of the PNG map they generate.
+
+4. GitHub Copilot Prompts (.NET Implementation)
+Since you are using GitHub Copilot, you can accelerate your development by using these specific prompts in your IDE (Visual Studio or VS Code).
+
+Step 1: Create the TCP Client Background Service
+Create a new file called RobotTcpClient.cs and prompt Copilot with:
+
+"Create a .NET Core BackgroundService that connects to a TCP server at IP 192.168.1.10 port 31001 using System.Net.Sockets.TcpClient. It should continuously read incoming UTF-8 JSON data from the NetworkStream in a while loop, handle disconnections gracefully by attempting to reconnect every 5 seconds, and send a JSON heartbeat ping {"type":"ping"} every 3 seconds."
+
+Step 2: Create the Data Models
+Create a file called RobotTelemetry.cs and prompt Copilot with:
+
+"Generate C# records with System.Text.Json.Serialization attributes for a robot telemetry payload. The JSON structure is: { "type": "status", "battery": 85, "x": 1.5, "y": 2.2, "theta": 0.5, "state": "navigating" }."
+
+Step 3: Broadcast via SignalR
+Create a file called RobotHub.cs and prompt Copilot with:
+
+"Create a strongly typed SignalR Hub in .NET Core called RobotHub. Then, modify my previous RobotTcpClient BackgroundService to inject IHubContext<RobotHub> so it can broadcast the deserialized RobotTelemetry object to all connected clients every time new data arrives from the TCP stream."
+
+5. The "Tricky" Part: Map Rendering
+The hardest part of this project will be rendering the robot on the map in your UI. The robot gives you coordinates in meters (e.g., X: 1.5m, Y: 2.0m), but your app needs pixels (e.g., X: 150px, Y: 200px).
+
+You will need to calculate the Map Resolution (how many meters one pixel represents) and the Map Origin (where the 0,0 point is on the image). The Reeman API usually provides these numbers when you download the map data.
+Do NOT:
+
+Recalculate resolution every frame
+
+Redownload map repeatedly
+
+Convert base64 image each update
+
+Correct approach:
+
+Download map once at startup
+
+Cache:
+
+resolution
+
+origin
+
+width
+
+height
+
+Perform pure math transformations in UI
+
+That is extremely fast.
+You mentioned needing the error list.
+
+Do NOT:
+
+Hardcode error integers in UI
+
+Instead:
+
+Create Dictionary<int,string>
+
+Or load from JSON config file
+
+This makes firmware updates safe.
+B. Logging Strategy
+
+You need:
+
+Connection logs
+
+JSON raw payload logging (debug mode only)
+
+Error logs with timestamps
+
+Use:
+
+Microsoft.Extensions.Logging
+Serilog (optional)
+Robots in production need traceability.
+C. Security
+If this runs outside LAN:
+Do NOT expose robot TCP port
+Use HTTPS for Signal
+Add authentication on hub

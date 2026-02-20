@@ -1,0 +1,251 @@
+@page "/machines/{MachineId}"
+@page "/operator/machine-{MachineId}"
+@inject IHttpClientFactory HttpClientFactory
+
+<PageTitle>Machine Details</PageTitle>
+
+<h1>Machine @MachineId</h1>
+
+<div class="card mb-3">
+    <div class="card-body">
+        <h5 class="card-title">Operator Session</h5>
+        <div class="row g-2 align-items-end">
+            <div class="col-12 col-md-5">
+                <label class="form-label">Operator ID</label>
+                <input class="form-control"
+                       placeholder="Enter operator ID"
+                       @bind="_operatorId"
+                      @bind:event="oninput"
+                      @onchange="async _ => await SyncOperatorIdAsync()" />
+            </div>
+            <div class="col-12 col-md-4">
+                <label class="form-label">Delivered Box ID (optional)</label>
+                <input class="form-control"
+                       placeholder="e.g. BX-1005"
+                       @bind="_boxId"
+                       @bind:event="oninput" />
+            </div>
+            <div class="col-12 col-md-3">
+                <div class="small text-muted">Robot controls unlock only when Operator ID is filled.</div>
+            </div>
+        </div>
+    </div>
+</div>
+
+@if (!string.IsNullOrWhiteSpace(_error))
+{
+    <div class="alert alert-warning">@_error</div>
+}
+
+@if (_machine is null)
+{
+    <p>Loading machine details...</p>
+}
+else
+{
+    <div class="card mb-3">
+        <div class="card-body">
+            <div class="d-flex justify-content-between align-items-center flex-wrap gap-2">
+                <div>
+                    <p class="mb-1"><strong>Packing Point:</strong> @_machine.PackingPoint</p>
+                    <p class="mb-1"><strong>Delivery Point:</strong> @_machine.DeliveryPoint</p>
+                    <p class="mb-0"><strong>Status:</strong> <span class="badge @GetStatusBadgeClass(_machine.WorkflowStatus)">@_machine.WorkflowStatus</span></p>
+                </div>
+                <div class="d-flex gap-2">
+                    <button class="btn btn-outline-primary btn-sm" @onclick="LoadMachineAsync">Refresh</button>
+                    <button class="btn btn-outline-secondary btn-sm" @onclick="BackToDashboard">Back</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <div class="card mb-3">
+        <div class="card-body">
+            <h5 class="card-title">Actions</h5>
+            <div class="form-check mb-2">
+                <input class="form-check-input"
+                       type="checkbox"
+                       checked="@_machine.ChecklistCompleted"
+                       disabled="@_machine.ChecklistCompleted"
+                       @onchange="async _ => await CompleteChecklistAsync()" />
+                <label class="form-check-label">Checklist completed</label>
+            </div>
+
+            <div class="d-flex gap-2 flex-wrap">
+                <button class="btn btn-primary btn-sm"
+                        disabled="@(!_machine.ChecklistCompleted || string.IsNullOrWhiteSpace(_operatorId))"
+                        @onclick="CallRobotAsync">
+                    Call Robot to Packing
+                </button>
+
+                <button class="btn btn-outline-secondary btn-sm"
+                        disabled="@(!_machine.ChecklistCompleted || string.IsNullOrWhiteSpace(_operatorId) || !string.Equals(_machine.WorkflowStatus, "robot_called_to_packing", StringComparison.OrdinalIgnoreCase))"
+                        @onclick="AdvanceFromMachineAsync">
+                    Send to Next Caller / Warehouse
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <div class="card">
+        <div class="card-body">
+            <h5 class="card-title">Machine Activity</h5>
+            @if (_events.Count == 0)
+            {
+                <p class="mb-0 text-muted">No activity for this machine.</p>
+            }
+            else
+            {
+                <ul class="list-group list-group-flush">
+                    @foreach (var evt in _events)
+                    {
+                        <li class="list-group-item px-0">
+                            <div class="d-flex justify-content-between">
+                                <span><strong>@evt.Action</strong> · @evt.Status</span>
+                                <small class="text-muted">@evt.TimestampUtc.ToLocalTime()</small>
+                            </div>
+                            @if (!string.IsNullOrWhiteSpace(evt.Details))
+                            {
+                                <div class="small text-muted">@evt.Details</div>
+                            }
+                        </li>
+                    }
+                </ul>
+            }
+        </div>
+    </div>
+}
+
+@code {
+    [Parameter]
+    public string MachineId { get; set; } = string.Empty;
+
+    private WorkflowMachineState? _machine;
+    private List<WorkflowEvent> _events = new();
+    private string? _error;
+    private string _operatorId = string.Empty;
+    private string _boxId = string.Empty;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        await LoadMachineAsync();
+    }
+
+    private async Task LoadMachineAsync()
+    {
+        try
+        {
+            var client = HttpClientFactory.CreateClient("GatewayApi");
+            _machine = await client.GetFromJsonAsync<WorkflowMachineState>($"/api/workflow/machines/{Uri.EscapeDataString(MachineId)}");
+
+            var allEvents = await client.GetFromJsonAsync<List<WorkflowEvent>>("/api/workflow/events?limit=100") ?? new();
+            _events = allEvents
+                .Where(e => string.Equals(e.MachineId, MachineId, StringComparison.OrdinalIgnoreCase))
+                .Take(15)
+                .ToList();
+
+            if (_machine is not null && string.IsNullOrWhiteSpace(_operatorId) && !string.IsNullOrWhiteSpace(_machine.CurrentOperatorId))
+            {
+                _operatorId = _machine.CurrentOperatorId;
+            }
+
+            _error = null;
+        }
+        catch (HttpRequestException ex)
+        {
+            _error = $"Failed to load machine details: {ex.Message}";
+        }
+    }
+
+    private async Task CompleteChecklistAsync()
+    {
+        await PostWorkflowActionAsync($"/api/workflow/{Uri.EscapeDataString(MachineId)}/checklist/complete");
+    }
+
+    private async Task CallRobotAsync()
+    {
+        if (string.IsNullOrWhiteSpace(_operatorId))
+        {
+            _error = "Operator ID is required to call robot.";
+            return;
+        }
+
+        await SyncOperatorIdAsync();
+
+        await PostWorkflowActionAsync(
+            $"/api/workflow/{Uri.EscapeDataString(MachineId)}/call-robot",
+            new WorkflowActionRequest(_operatorId.Trim()));
+    }
+
+    private async Task AdvanceFromMachineAsync()
+    {
+        if (string.IsNullOrWhiteSpace(_operatorId))
+        {
+            _error = "Operator ID is required to advance robot.";
+            return;
+        }
+
+        await SyncOperatorIdAsync();
+
+        await PostWorkflowActionAsync(
+            $"/api/workflow/{Uri.EscapeDataString(MachineId)}/advance",
+            new WorkflowActionRequest(_operatorId.Trim(), string.IsNullOrWhiteSpace(_boxId) ? null : _boxId.Trim()));
+    }
+
+    private async Task SyncOperatorIdAsync()
+    {
+        if (string.IsNullOrWhiteSpace(_operatorId))
+        {
+            return;
+        }
+
+        await PostWorkflowActionAsync(
+            $"/api/workflow/{Uri.EscapeDataString(MachineId)}/operator",
+            new WorkflowActionRequest(_operatorId.Trim()));
+    }
+
+    private async Task PostWorkflowActionAsync(string path, WorkflowActionRequest? payload = null)
+    {
+        try
+        {
+            var client = HttpClientFactory.CreateClient("GatewayApi");
+            var response = payload is null
+                ? await client.PostAsync(path, content: null)
+                : await client.PostAsJsonAsync(path, payload);
+            if (!response.IsSuccessStatusCode)
+            {
+                var content = await response.Content.ReadAsStringAsync();
+                _error = $"Workflow action failed ({(int)response.StatusCode}): {content}";
+                return;
+            }
+
+            await LoadMachineAsync();
+        }
+        catch (HttpRequestException ex)
+        {
+            _error = $"Workflow action failed: {ex.Message}";
+        }
+    }
+
+    private void BackToDashboard()
+    {
+        Navigation.NavigateTo("/operator");
+    }
+
+    [Inject]
+    private NavigationManager Navigation { get; set; } = default!;
+
+    private static string GetStatusBadgeClass(string status)
+    {
+        return status switch
+        {
+            "waiting_checklist" => "text-bg-secondary",
+            "ready_to_call" => "text-bg-info",
+            "robot_called_to_packing" => "text-bg-primary",
+            "delivered_to_warehouse" => "text-bg-success",
+            _ => "text-bg-light"
+        };
+    }
+
+    private sealed record WorkflowActionRequest(string OperatorId, string? BoxId = null);
+}

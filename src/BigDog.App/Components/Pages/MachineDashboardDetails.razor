@@ -1,0 +1,256 @@
+@page "/ie-supervision/machine-{MachineId}"
+@page "/ie-supervision/machines/{MachineId}"
+@inject IHttpClientFactory HttpClientFactory
+
+<PageTitle>Machine Dashboard Details</PageTitle>
+
+<h1>Machine @MachineId · Dashboard Details</h1>
+
+@if (!string.IsNullOrWhiteSpace(_error))
+{
+    <div class="alert alert-warning">@_error</div>
+}
+
+@if (_machine is null)
+{
+    <p>Loading machine details...</p>
+}
+else
+{
+    <div class="card mb-3">
+        <div class="card-body">
+            <div class="d-flex justify-content-between align-items-center flex-wrap gap-2">
+                <div>
+                    <p class="mb-1"><strong>Packing Point:</strong> @_machine.PackingPoint</p>
+                    <p class="mb-1"><strong>Delivery Point:</strong> @_machine.DeliveryPoint</p>
+                    <p class="mb-0"><strong>Status:</strong> <span class="badge @GetStatusBadgeClass(_machine.WorkflowStatus)">@_machine.WorkflowStatus</span></p>
+                </div>
+                <div class="d-flex gap-2">
+                    <button class="btn btn-outline-primary btn-sm" @onclick="LoadDataAsync">Refresh</button>
+                    <a class="btn btn-outline-secondary btn-sm" href="/ie-supervision">Back</a>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <div class="row g-3 mb-3">
+        <div class="col-12 col-md-3">
+            <div class="card h-100">
+                <div class="card-body py-2">
+                    <div class="small text-muted">Robot Calls</div>
+                    <div class="fs-5 fw-semibold">@CallCount</div>
+                </div>
+            </div>
+        </div>
+        <div class="col-12 col-md-3">
+            <div class="card h-100">
+                <div class="card-body py-2">
+                    <div class="small text-muted">Current Operator</div>
+                    <div class="fs-6 fw-semibold">@(CurrentOperator ?? "-")</div>
+                </div>
+            </div>
+        </div>
+        <div class="col-12 col-md-3">
+            <div class="card h-100">
+                <div class="card-body py-2">
+                    <div class="small text-muted">Battery</div>
+                    <div class="fs-5 fw-semibold">@(_latestTelemetry?.Battery.ToString() ?? "-")%</div>
+                </div>
+            </div>
+        </div>
+        <div class="col-12 col-md-3">
+            <div class="card h-100">
+                <div class="card-body py-2">
+                    <div class="small text-muted">Robot State</div>
+                    <div class="fs-6 fw-semibold">@(_latestTelemetry?.EffectiveState ?? "-")</div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <div class="card mb-3">
+        <div class="card-body">
+            <h5 class="card-title">Robot Position</h5>
+            @if (_latestTelemetry is null)
+            {
+                <p class="mb-0 text-muted">No telemetry available.</p>
+            }
+            else
+            {
+                <p class="mb-0">X=@_latestTelemetry.X, Y=@_latestTelemetry.Y, Theta=@_latestTelemetry.Theta</p>
+            }
+        </div>
+    </div>
+
+    <div class="card mb-3">
+        <div class="card-body">
+            <h5 class="card-title">Operator History</h5>
+            @if (OperatorHistory.Count == 0)
+            {
+                <p class="mb-0 text-muted">No operator history.</p>
+            }
+            else
+            {
+                <p class="mb-0">@string.Join(", ", OperatorHistory)</p>
+            }
+        </div>
+    </div>
+
+    <div class="card mb-3">
+        <div class="card-body">
+            <h5 class="card-title">Delivered Boxes</h5>
+            @if (DeliveredBoxes.Count == 0)
+            {
+                <p class="mb-0 text-muted">No delivered box IDs.</p>
+            }
+            else
+            {
+                <ul class="list-group list-group-flush">
+                    @foreach (var box in DeliveredBoxes)
+                    {
+                        <li class="list-group-item px-0 d-flex justify-content-between">
+                            <span>@box.BoxId</span>
+                            <span class="text-muted">@box.Timestamp.ToLocalTime()</span>
+                        </li>
+                    }
+                </ul>
+            }
+        </div>
+    </div>
+
+    <div class="card">
+        <div class="card-body">
+            <h5 class="card-title">Machine Activity</h5>
+            @if (_events.Count == 0)
+            {
+                <p class="mb-0 text-muted">No activity for this machine.</p>
+            }
+            else
+            {
+                <ul class="list-group list-group-flush">
+                    @foreach (var evt in _events.Take(20))
+                    {
+                        <li class="list-group-item px-0">
+                            <div class="d-flex justify-content-between">
+                                <span><strong>@evt.Action</strong> · @evt.Status</span>
+                                <small class="text-muted">@evt.TimestampUtc.ToLocalTime()</small>
+                            </div>
+                            @if (!string.IsNullOrWhiteSpace(evt.Details))
+                            {
+                                <div class="small text-muted">@evt.Details</div>
+                            }
+                        </li>
+                    }
+                </ul>
+            }
+        </div>
+    </div>
+}
+
+@code {
+    [Parameter]
+    public string MachineId { get; set; } = string.Empty;
+
+    private WorkflowMachineState? _machine;
+    private RobotTelemetry? _latestTelemetry;
+    private List<WorkflowEvent> _events = new();
+    private string? _error;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        await LoadDataAsync();
+    }
+
+    private async Task LoadDataAsync()
+    {
+        try
+        {
+            var client = HttpClientFactory.CreateClient("GatewayApi");
+            _machine = await client.GetFromJsonAsync<WorkflowMachineState>($"/api/workflow/machines/{Uri.EscapeDataString(MachineId)}");
+
+            var allEvents = await client.GetFromJsonAsync<List<WorkflowEvent>>("/api/workflow/events?limit=300") ?? new();
+            _events = allEvents
+                .Where(e => string.Equals(e.MachineId, MachineId, StringComparison.OrdinalIgnoreCase))
+                .OrderByDescending(e => e.TimestampUtc)
+                .ToList();
+
+            _latestTelemetry = await client.GetFromJsonAsync<RobotTelemetry>("/api/robot/telemetry/latest");
+            _error = null;
+        }
+        catch (HttpRequestException ex)
+        {
+            _error = $"Failed to load machine dashboard details: {ex.Message}";
+        }
+    }
+
+    private int CallCount
+        => _events.Count(e => string.Equals(e.Action, "robot_called", StringComparison.OrdinalIgnoreCase));
+
+    private string? CurrentOperator
+        => _machine?.CurrentOperatorId;
+
+    private List<string> OperatorHistory
+        => _events
+            .Select(e => ParseEventMetadata(e.Details).OperatorId)
+            .Where(x => !string.IsNullOrWhiteSpace(x))
+            .Select(x => x!)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+    private List<(string BoxId, DateTimeOffset Timestamp)> DeliveredBoxes
+        => _events
+            .Select(e => new { Event = e, Meta = ParseEventMetadata(e.Details) })
+            .Where(x => !string.IsNullOrWhiteSpace(x.Meta.BoxId) && !string.Equals(x.Meta.BoxId, "n/a", StringComparison.OrdinalIgnoreCase))
+            .Select(x => (x.Meta.BoxId!, x.Event.TimestampUtc))
+            .OrderByDescending(x => x.TimestampUtc)
+            .ToList();
+
+    private static EventMetadata ParseEventMetadata(string? details)
+    {
+        if (string.IsNullOrWhiteSpace(details))
+        {
+            return new EventMetadata(null, null);
+        }
+
+        string? operatorId = null;
+        string? boxId = null;
+
+        var segments = details.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        foreach (var segment in segments)
+        {
+            var separatorIndex = segment.IndexOf('=');
+            if (separatorIndex <= 0 || separatorIndex == segment.Length - 1)
+            {
+                continue;
+            }
+
+            var key = segment[..separatorIndex].Trim();
+            var value = segment[(separatorIndex + 1)..].Trim();
+
+            if (key.Equals("operator", StringComparison.OrdinalIgnoreCase))
+            {
+                operatorId = value;
+            }
+            else if (key.Equals("box", StringComparison.OrdinalIgnoreCase))
+            {
+                boxId = value;
+            }
+        }
+
+        return new EventMetadata(operatorId, boxId);
+    }
+
+    private static string GetStatusBadgeClass(string status)
+    {
+        return status switch
+        {
+            "waiting_checklist" => "text-bg-secondary",
+            "ready_to_call" => "text-bg-info",
+            "robot_called_to_packing" => "text-bg-primary",
+            "delivered_to_warehouse" => "text-bg-success",
+            _ => "text-bg-light"
+        };
+    }
+
+    private sealed record EventMetadata(string? OperatorId, string? BoxId);
+}

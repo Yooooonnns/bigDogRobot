@@ -1,0 +1,276 @@
+@page "/robot-supervision"
+@implements IAsyncDisposable
+@inject IHttpClientFactory HttpClientFactory
+@inject CoordinateTransformService CoordinateTransformService
+
+<PageTitle>Robot Supervision</PageTitle>
+
+<div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-3">
+    <h1 class="mb-0">Robot Supervision</h1>
+    <a class="btn btn-outline-secondary btn-sm" href="/ie-supervision">Back to Dashboard</a>
+</div>
+
+@if (!string.IsNullOrWhiteSpace(_error))
+{
+    <div class="alert alert-warning">@_error</div>
+}
+
+<div class="row g-2 mb-3">
+    <div class="col-6 col-md-3">
+        <div class="card"><div class="card-body py-2"><div class="small text-muted">Robot State</div><div class="fw-semibold">@(_latestTelemetry?.EffectiveState ?? "-")</div></div></div>
+    </div>
+    <div class="col-6 col-md-3">
+        <div class="card"><div class="card-body py-2"><div class="small text-muted">Battery</div><div class="fw-semibold">@(_latestTelemetry?.Battery.ToString() ?? "-")%</div></div></div>
+    </div>
+    <div class="col-6 col-md-3">
+        <div class="card"><div class="card-body py-2"><div class="small text-muted">Position</div><div class="fw-semibold">X=@(_latestTelemetry?.X.ToString("0.0") ?? "-") Y=@(_latestTelemetry?.Y.ToString("0.0") ?? "-")</div></div></div>
+    </div>
+    <div class="col-6 col-md-3">
+        <div class="card"><div class="card-body py-2"><div class="small text-muted">Last Update</div><div class="fw-semibold">@(_lastTelemetryUtc?.ToLocalTime().ToString("T") ?? "-")</div></div></div>
+    </div>
+</div>
+
+<div class="card">
+    <div class="card-body">
+        <h5 class="card-title">Virtual Factory Map</h5>
+        <div class="small text-muted mb-2">MKC zone</div>
+
+        <div class="virtual-map-wrapper">
+            <div class="virtual-map-grid" style="width:@MapWidthPx; height:@MapHeightPx;">
+                @if (MkcRectStyle is not null)
+                {
+                    <div style="@MkcRectStyle"><span class="small fw-semibold">MKC Zone</span></div>
+                }
+
+                @if (WarehouseRectStyle is not null)
+                {
+                    <div style="@WarehouseRectStyle"></div>
+                }
+
+                @foreach (var machine in MachineNodes)
+                {
+                    var state = GetMachineState(machine.Id);
+                    <div style="@GetNodeStyle(machine.X, machine.Y)">
+                        <div class="card shadow-sm border-0">
+                            <div class="card-body py-2 px-2">
+                                <div class="d-flex justify-content-between align-items-center">
+                                    <strong class="small">@machine.Label</strong>
+                                    <span class="badge @GetStatusBadgeClass(state?.WorkflowStatus)">@ShortState(state?.WorkflowStatus)</span>
+                                </div>
+                                <div class="small text-muted">@machine.Subtitle</div>
+                            </div>
+                        </div>
+                    </div>
+                }
+
+                @foreach (var arrow in ArrowNodes)
+                {
+                    <div style="@GetArrowStyle(arrow.X, arrow.Y)">→</div>
+                }
+
+                <div style="@GetNodeStyle(2.0, 5.7)">
+                    <div class="card border-warning">
+                        <div class="card-body py-2 px-2">
+                            <strong class="small">Charging Station</strong>
+                        </div>
+                    </div>
+                </div>
+
+                <div style="@GetNodeStyle(16.5, 3.5)">
+                    <div class="card border-success">
+                        <div class="card-body py-2 px-2">
+                            <strong class="small">Warehouse</strong>
+                        </div>
+                    </div>
+                </div>
+
+                @if (RobotMarkerStyle is not null)
+                {
+                    <div style="@RobotMarkerStyle" title="Robot"></div>
+                }
+            </div>
+        </div>
+    </div>
+</div>
+
+<style>
+.virtual-map-wrapper { overflow: auto; }
+.virtual-map-grid {
+  position: relative;
+  background-image:
+    linear-gradient(to right, rgba(108,117,125,.16) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(108,117,125,.16) 1px, transparent 1px);
+  background-size: 40px 40px;
+  border: 1px solid var(--bs-border-color);
+  border-radius: .5rem;
+}
+</style>
+
+@code {
+    private RobotTelemetry? _latestTelemetry;
+    private RobotMapSnapshot? _latestMap;
+    private List<WorkflowMachineState> _machines = new();
+    private string? _error;
+    private DateTimeOffset? _lastTelemetryUtc;
+    private CancellationTokenSource? _pollingCts;
+
+    private static readonly (string Id, string Label, string Subtitle, double X, double Y)[] MachineNodes =
+    [
+        ("Linquan", "LINQUAN", "Cutting", 2.0, 3.5),
+        ("Zeta2", "ZETA2", "Assembly", 4.1, 3.5),
+        ("Zeta1", "ZETA1", "Quality", 6.2, 3.5),
+        ("Omega", "OMEGA", "Packaging", 8.3, 3.5)
+    ];
+
+    private static readonly (double X, double Y)[] ArrowNodes =
+    [
+        (3.05, 3.5),
+        (5.15, 3.5),
+        (7.25, 3.5)
+    ];
+
+    protected override async Task OnInitializedAsync()
+    {
+        await RefreshAsync();
+
+        _pollingCts = new CancellationTokenSource();
+        var token = _pollingCts.Token;
+
+        _ = Task.Run(async () =>
+        {
+            using var timer = new PeriodicTimer(TimeSpan.FromSeconds(1));
+            while (!token.IsCancellationRequested && await timer.WaitForNextTickAsync(token))
+            {
+                await RefreshAsync();
+                await InvokeAsync(StateHasChanged);
+            }
+        }, token);
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        if (_pollingCts is not null)
+        {
+            await _pollingCts.CancelAsync();
+            _pollingCts.Dispose();
+        }
+    }
+
+    private async Task RefreshAsync()
+    {
+        try
+        {
+            var client = HttpClientFactory.CreateClient("GatewayApi");
+            _latestMap = await client.GetFromJsonAsync<RobotMapSnapshot>("/api/robot/map/latest");
+            _latestTelemetry = await client.GetFromJsonAsync<RobotTelemetry>("/api/robot/telemetry/latest");
+            var machines = await client.GetFromJsonAsync<List<WorkflowMachineState>>("/api/workflow/machines");
+            _machines = machines ?? new();
+            _lastTelemetryUtc = DateTimeOffset.UtcNow;
+            _error = null;
+        }
+        catch (HttpRequestException ex)
+        {
+            _error = $"Failed to load robot supervision data: {ex.Message}";
+        }
+    }
+
+    private WorkflowMachineState? GetMachineState(string machineId)
+        => _machines.FirstOrDefault(x => string.Equals(x.MachineId, machineId, StringComparison.OrdinalIgnoreCase));
+
+    private string MapWidthPx => $"{Math.Max(_latestMap?.Width ?? 1200, 1000)}px";
+
+    private string MapHeightPx => $"{Math.Max(_latestMap?.Height ?? 700, 560)}px";
+
+    private string? RobotMarkerStyle
+    {
+        get
+        {
+            var pose = CoordinateTransformService.TryToPixel(_latestTelemetry, _latestMap);
+            if (pose is null)
+            {
+                return null;
+            }
+
+            return $"position:absolute; left:{pose.Value.X - 8:0.##}px; top:{pose.Value.Y - 8:0.##}px; width:16px; height:16px; border-radius:50%; background:var(--bs-danger); border:2px solid var(--bs-white); box-shadow:0 0 0 1px var(--bs-dark); z-index:40;";
+        }
+    }
+
+    private string? MkcRectStyle => GetRectStyle(0.8, 2.3, 8.9, 2.4, "var(--bs-primary-bg-subtle)");
+
+    private string? WarehouseRectStyle => GetRectStyle(14.3, 2.3, 4.9, 2.4, "var(--bs-success-bg-subtle)");
+
+    private string? GetRectStyle(double x, double y, double width, double height, string background)
+    {
+        var topLeft = ToPixel(x, y + height);
+        var bottomRight = ToPixel(x + width, y);
+        if (topLeft is null || bottomRight is null)
+        {
+            return null;
+        }
+
+        var rectWidth = Math.Max(20, bottomRight.Value.X - topLeft.Value.X);
+        var rectHeight = Math.Max(20, bottomRight.Value.Y - topLeft.Value.Y);
+
+        return $"position:absolute; left:{topLeft.Value.X:0.##}px; top:{topLeft.Value.Y:0.##}px; width:{rectWidth:0.##}px; height:{rectHeight:0.##}px;" +
+               $" border:2px solid var(--bs-border-color); background:{background}; border-radius:.5rem; z-index:1; padding:6px;";
+    }
+
+    private string GetNodeStyle(double worldX, double worldY)
+    {
+        var pose = ToPixel(worldX, worldY);
+        if (pose is null)
+        {
+            return "display:none;";
+        }
+
+        return $"position:absolute; left:{pose.Value.X - 70:0.##}px; top:{pose.Value.Y - 42:0.##}px; width:140px; z-index:20;";
+    }
+
+    private string GetArrowStyle(double worldX, double worldY)
+    {
+        var pose = ToPixel(worldX, worldY);
+        if (pose is null)
+        {
+            return "display:none;";
+        }
+
+        return $"position:absolute; left:{pose.Value.X - 10:0.##}px; top:{pose.Value.Y - 15:0.##}px; font-size:24px; color:var(--bs-primary); z-index:15;";
+    }
+
+    private RobotPixelPose? ToPixel(double worldX, double worldY)
+    {
+        var map = _latestMap;
+        if (map is null || map.Resolution <= 0 || map.Width <= 0 || map.Height <= 0)
+        {
+            return null;
+        }
+
+        var pixelX = (worldX - map.OriginX) / map.Resolution;
+        var pixelYFromBottom = (worldY - map.OriginY) / map.Resolution;
+        var pixelY = map.Height - pixelYFromBottom;
+
+        var clampedX = Math.Clamp(pixelX, 0, map.Width - 1d);
+        var clampedY = Math.Clamp(pixelY, 0, map.Height - 1d);
+        return new RobotPixelPose(clampedX, clampedY);
+    }
+
+    private static string GetStatusBadgeClass(string? status)
+        => status switch
+        {
+            "waiting_checklist" => "text-bg-secondary",
+            "ready_to_call" => "text-bg-info",
+            "robot_called_to_packing" => "text-bg-primary",
+            "delivered_to_warehouse" => "text-bg-success",
+            _ => "text-bg-light"
+        };
+
+    private static string ShortState(string? status)
+        => status switch
+        {
+            "waiting_checklist" => "Waiting",
+            "ready_to_call" => "Ready",
+            "robot_called_to_packing" => "Called",
+            "delivered_to_warehouse" => "Delivered",
+            _ => "-"
+        };
+}

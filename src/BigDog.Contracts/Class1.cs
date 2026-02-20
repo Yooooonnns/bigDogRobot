@@ -56,8 +56,29 @@ public sealed record WorkflowMachineState
 	[JsonPropertyName("workflow_status")]
 	public string WorkflowStatus { get; init; } = "waiting_checklist";
 
+	[JsonPropertyName("current_operator_id")]
+	public string? CurrentOperatorId { get; init; }
+
 	[JsonPropertyName("last_updated_utc")]
 	public DateTimeOffset LastUpdatedUtc { get; init; } = DateTimeOffset.UtcNow;
+}
+
+public sealed record WorkflowEvent
+{
+	[JsonPropertyName("timestamp_utc")]
+	public DateTimeOffset TimestampUtc { get; init; } = DateTimeOffset.UtcNow;
+
+	[JsonPropertyName("machine_id")]
+	public string? MachineId { get; init; }
+
+	[JsonPropertyName("action")]
+	public string Action { get; init; } = string.Empty;
+
+	[JsonPropertyName("status")]
+	public string Status { get; init; } = string.Empty;
+
+	[JsonPropertyName("details")]
+	public string? Details { get; init; }
 }
 
 public sealed record RobotMapSnapshot
