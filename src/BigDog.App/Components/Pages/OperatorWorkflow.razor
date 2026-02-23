@@ -77,35 +77,10 @@ else
         }
     </div>
 
-    <div class="card mt-3">
-        <div class="card-body">
-            <h5 class="card-title mb-3">Recent Workflow Activity</h5>
-            @if (_events.Count == 0)
-            {
-                <p class="mb-0 text-muted">No recent activity.</p>
-            }
-            else
-            {
-                <ul class="list-group list-group-flush">
-                    @foreach (var evt in _events.Take(8))
-                    {
-                        <li class="list-group-item px-0">
-                            <div class="d-flex justify-content-between">
-                                <span><strong>@(evt.MachineId ?? "SYSTEM")</strong> · @evt.Action</span>
-                                <small class="text-muted">@evt.TimestampUtc.ToLocalTime()</small>
-                            </div>
-                            <div class="text-muted small">@evt.Details</div>
-                        </li>
-                    }
-                </ul>
-            }
-        </div>
-    </div>
 }
 
 @code {
     private List<WorkflowMachineState> _machines = new();
-    private List<WorkflowEvent> _events = new();
     private string? _error;
 
     protected override async Task OnInitializedAsync()
@@ -116,7 +91,6 @@ else
     private async Task LoadDashboardAsync()
     {
         await LoadWorkflowAsync();
-        await LoadEventsAsync();
     }
 
     private async Task LoadWorkflowAsync()
@@ -131,20 +105,6 @@ else
         catch (HttpRequestException ex)
         {
             _error = $"Failed to load workflow: {ex.Message}";
-        }
-    }
-
-    private async Task LoadEventsAsync()
-    {
-        try
-        {
-            var client = HttpClientFactory.CreateClient("GatewayApi");
-            var events = await client.GetFromJsonAsync<List<WorkflowEvent>>("/api/workflow/events?limit=20");
-            _events = events ?? new List<WorkflowEvent>();
-        }
-        catch (HttpRequestException ex)
-        {
-            _error = $"Failed to load workflow events: {ex.Message}";
         }
     }
 

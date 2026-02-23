@@ -6,9 +6,12 @@ from reportlab.lib.enums import TA_LEFT, TA_CENTER
 from reportlab.lib.pagesizes import A4
 from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
 from reportlab.lib.units import cm
-from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle
+from reportlab.lib.utils import ImageReader
+from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle, Image
 
 OUTPUT_FILE = Path(__file__).resolve().parent / "BigDogRobot_Manager_POC_Specification.pdf"
+USE_CASE_IMAGE = Path(__file__).resolve().parent / "useCase.png"
+ARCHITECTURE_IMAGE = Path(__file__).resolve().parent / "architectureDiagram.png"
 
 
 def bullet(text: str, style: ParagraphStyle) -> Paragraph:
@@ -100,6 +103,16 @@ def build_pdf() -> Path:
         leading=14,
         alignment=TA_LEFT,
     )
+    caption = ParagraphStyle(
+        "Caption",
+        parent=styles["Normal"],
+        fontSize=8.8,
+        leading=12,
+        textColor=colors.HexColor("#374151"),
+        alignment=TA_CENTER,
+        spaceBefore=4,
+        spaceAfter=6,
+    )
 
     doc = SimpleDocTemplate(
         str(OUTPUT_FILE),
@@ -121,9 +134,8 @@ def build_pdf() -> Path:
     story.append(Paragraph("1. Summary", h1))
     story.append(
         Paragraph(
-            "This specification defines the content and structure of the BigDogRobot POC package. "
-            "It covers the current implemented scope, the target operational flow demonstrated in the app, and the remaining work required "
-            "to move from validated POC to pilot-ready solution.",
+            "This document describes the current BigDogRobot proof-of-concept baseline as implemented in the repository. "
+            "It records delivered capabilities, development prerequisites for robot connectivity, and the work required to move from a controlled POC to pilot readiness.",
             body,
         )
     )
@@ -139,10 +151,10 @@ def build_pdf() -> Path:
     story.append(Paragraph("3. Goals and Non-Goals", h1))
     story.append(Paragraph("3.1 Goals", h2))
     for item in [
-        "Provide an end-to-end POC for 4 machine packing points (M1-M4) and 1 warehouse delivery point.",
-        "Enable role-oriented visibility: operator execution and IE supervision dashboards.",
-        "Ensure every key workflow action is observable and auditable through timeline/events.",
-        "Demonstrate repeatable cycle control with reset and real-time status updates.",
+        "Provide an end-to-end POC for four machine stations (Omega, Zeta1, Zeta2, Linquan) and warehouse delivery.",
+        "Support role-oriented operation with a dedicated operator flow and a read-only IE supervision flow.",
+        "Ensure key workflow actions are traceable through persistent machine state and workflow events.",
+        "Maintain repeatable shift execution with reset capability and live telemetry visibility.",
     ]:
         story.append(bullet(item, body))
 
@@ -150,7 +162,7 @@ def build_pdf() -> Path:
     for item in [
         "No full enterprise integration layer (SAP/MES) in this phase.",
         "No final production-grade security and IAM model in this phase.",
-        "No full persistent operational historian for long-term reporting in this phase.",
+        "No long-term analytics data warehouse; current persistence is scoped to operational workflow history.",
     ]:
         story.append(bullet(item, body))
 
@@ -177,21 +189,58 @@ def build_pdf() -> Path:
     for item in [
         "Blazor Server application for operator and IE dashboards.",
         "ASP.NET Core gateway with REST APIs and SignalR hub for telemetry/state propagation.",
+        "SQLite persistence for workflow machines and workflow events, including current operator identity.",
         "Shared contracts for workflow state, events, telemetry, and map payloads.",
         "Mock mode available for controlled demonstration without physical robot dependency.",
     ]:
         story.append(bullet(item, body))
 
+    story.append(Paragraph("5.3 Development Prerequisites (Robot and Network)", h2))
+    for item in [
+        "Robot-side developer mode must be enabled by authorized personnel before direct API connectivity tests.",
+        "The robot developer credential (password) is required and must be requested from the robot owner or Reeman support; it is intentionally not stored in source code.",
+        "For real-device mode (UseMockMode=false), the Gateway host and robot must be on reachable network segments (same LAN/VLAN or routed path with firewall allowance on the configured robot TCP port).",
+        "In local development, the application can remain on localhost while the Gateway connects to the robot IP, provided network policy allows outbound connectivity from the local machine.",
+        "A pre-flight check should confirm robot IP, port, heartbeat behavior, and packet round-trip stability before operational testing.",
+    ]:
+        story.append(bullet(item, body))
+
     story.append(Spacer(1, 10))
-    story.append(Paragraph("6. Current State - Done Now", h1))
+    story.append(Paragraph("6. Visual Diagrams", h1))
+
+    def append_diagram(image_path: Path, caption_text: str) -> None:
+        if not image_path.exists():
+            story.append(Paragraph(f"Diagram file missing: {image_path.name}", body))
+            return
+
+        image_reader = ImageReader(str(image_path))
+        original_width, original_height = image_reader.getSize()
+        max_width = doc.width
+        max_height = 9.8 * cm
+
+        scale = min(max_width / original_width, max_height / original_height)
+        scaled_width = original_width * scale
+        scaled_height = original_height * scale
+
+        diagram = Image(str(image_path), width=scaled_width, height=scaled_height)
+        diagram.hAlign = "CENTER"
+        story.append(diagram)
+        story.append(Paragraph(caption_text, caption))
+        story.append(Spacer(1, 4))
+
+    append_diagram(USE_CASE_IMAGE, "Figure 1 - BigDogRobot Use Case Diagram")
+    append_diagram(ARCHITECTURE_IMAGE, "Figure 2 - BigDogRobot Architecture Diagram")
+
+    story.append(Spacer(1, 10))
+    story.append(Paragraph("7. Current State - Done Now", h1))
 
     done_data = [
         ["Domain", "Implemented Elements", "Status"],
-        ["Operator UI", "Machine cards (M1-M4), checklist gating, call robot, send warehouse, reset shift", "Done"],
-        ["IE Supervision UI", "KPIs, status filter, workflow table, timeline, map and telemetry", "Done"],
-        ["Machine Drill-down", "Route /machines/{id} with machine-specific actions and activity", "Done"],
-        ["Workflow Engine", "Checklist complete, robot call, warehouse delivery, reset cycle", "Done"],
-        ["Gateway APIs", "Workflow, machine detail, events, robot health/telemetry/map endpoints", "Done"],
+        ["Operator UI", "Operator dashboard (/operator), per-machine pages (/operator/machine-{id}), checklist gating, operator ID sync, call/advance, reset shift", "Done"],
+        ["IE Supervision UI", "Supervision dashboard (/ and /ie-supervision), KPIs, status filter, machine drill-down (/ie-supervision/machine-{id}), timeline, map and telemetry", "Done"],
+        ["Workflow Engine", "Checklist complete, robot call, queue-based next caller assignment, warehouse fallback, reset cycle", "Done"],
+        ["Persistence", "SQLite-backed workflow machine state and workflow event history with operator identity", "Done"],
+        ["Gateway APIs", "Workflow endpoints (including operator update), machine detail, events, robot health/telemetry/map endpoints", "Done"],
         ["Validation", "Build and tests passing in current branch", "Done"],
     ]
 
@@ -204,25 +253,27 @@ def build_pdf() -> Path:
     story.append(done_table)
 
     story.append(Spacer(1, 10))
-    story.append(Paragraph("7. What Needs to Be Done", h1))
-    story.append(Paragraph("7.1 Priority Workstream", h2))
+    story.append(Paragraph("8. What Needs to Be Done", h1))
+    story.append(Paragraph("8.1 Priority Workstream", h2))
     for item in [
         "Stabilize and validate real robot connectivity profile (port, heartbeat, network policy).",
+        "Formalize developer-mode onboarding (password governance, approval, and secure handling procedure).",
         "Complete error code mapping with operator-friendly remediation messages.",
-        "Add persistent storage for workflow and event history for traceability beyond runtime memory.",
+        "Harden persistence lifecycle with formal migrations, backup/restore procedure, and retention policy.",
         "Add role-based access control and audit trail for critical actions.",
         "Prepare pilot package governance: release process, runbook, and operational ownership.",
     ]:
         story.append(bullet(item, body))
 
     story.append(Spacer(1, 8))
-    story.append(Paragraph("7.2 Expected Deliverables", h2))
+    story.append(Paragraph("8.2 Expected Deliverables", h2))
     deliverables_data = [
         ["Deliverable", "Description", "Priority"],
         ["D1 - Connectivity baseline", "Validated robot communication in target environment", "High"],
-        ["D2 - Operational traceability", "Persistent event history and exportable logs", "High"],
+        ["D2 - Dev-mode readiness", "Controlled process for robot developer-mode password and activation workflow", "High"],
         ["D3 - Security baseline", "Role model and access restrictions for operator/IE/admin", "High"],
-        ["D4 - Pilot handover package", "Runbook, deployment notes, acceptance checklist", "Medium"],
+        ["D4 - Operational traceability", "Migration-backed persistence, exportable logs, and retention guidance", "Medium"],
+        ["D5 - Pilot handover package", "Runbook, deployment notes, acceptance checklist", "Medium"],
     ]
 
     deliverables_table = build_wrapped_table(
@@ -234,17 +285,17 @@ def build_pdf() -> Path:
     story.append(deliverables_table)
 
     story.append(Spacer(1, 10))
-    story.append(Paragraph("8. Functional Scope Presented", h1))
+    story.append(Paragraph("9. Functional Scope Presented", h1))
     for item in [
-        "Operator workflow from checklist to warehouse delivery.",
-        "IE supervision with real-time status and activity visibility.",
+        "Operator workflow from checklist validation to call, advance, and warehouse delivery.",
+        "IE supervision with real-time status, operator visibility, and activity timeline.",
         "Per-machine operational control and machine-level traceability.",
         "Gateway health and live telemetry/map visibility.",
     ]:
         story.append(bullet(item, body))
 
     story.append(Spacer(1, 8))
-    story.append(Paragraph("9. Acceptance Criteria (POC Presentation)", h1))
+    story.append(Paragraph("10. Acceptance Criteria (POC Presentation)", h1))
     for item in [
         "All core workflow actions execute successfully from the UI without manual backend intervention.",
         "IE dashboard reflects workflow transitions and events within expected refresh/real-time behavior.",

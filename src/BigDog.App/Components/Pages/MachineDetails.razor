@@ -27,6 +27,10 @@
             </div>
             <div class="col-12 col-md-3">
                 <div class="small text-muted">Robot controls unlock only when Operator ID is filled.</div>
+                <button class="btn btn-outline-warning btn-sm mt-2"
+                        @onclick="ShiftEndedAsync">
+                    Shift Ended
+                </button>
             </div>
         </div>
     </div>
@@ -202,6 +206,14 @@ else
         await PostWorkflowActionAsync(
             $"/api/workflow/{Uri.EscapeDataString(MachineId)}/operator",
             new WorkflowActionRequest(_operatorId.Trim()));
+    }
+
+    private async Task ShiftEndedAsync()
+    {
+        _operatorId = string.Empty;
+        _boxId = string.Empty;
+
+        await PostWorkflowActionAsync($"/api/workflow/{Uri.EscapeDataString(MachineId)}/operator/clear");
     }
 
     private async Task PostWorkflowActionAsync(string path, WorkflowActionRequest? payload = null)

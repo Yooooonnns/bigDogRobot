@@ -39,37 +39,36 @@
             <div class="virtual-map-grid" style="width:@MapWidthPx; height:@MapHeightPx;">
                 @if (MkcRectStyle is not null)
                 {
-                    <div style="@MkcRectStyle"><span class="small fw-semibold">MKC Zone</span></div>
+                    <div style="@MkcRectStyle" class="zone-panel zone-mkc">
+                        <span class="small fw-semibold">MKC Zone</span>
+                    </div>
                 }
 
                 @if (WarehouseRectStyle is not null)
                 {
-                    <div style="@WarehouseRectStyle"></div>
+                    <div style="@WarehouseRectStyle" class="zone-panel zone-warehouse"></div>
                 }
 
                 @foreach (var machine in MachineNodes)
                 {
                     var state = GetMachineState(machine.Id);
                     <div style="@GetNodeStyle(machine.X, machine.Y)">
-                        <div class="card shadow-sm border-0">
-                            <div class="card-body py-2 px-2">
-                                <div class="d-flex justify-content-between align-items-center">
-                                    <strong class="small">@machine.Label</strong>
-                                    <span class="badge @GetStatusBadgeClass(state?.WorkflowStatus)">@ShortState(state?.WorkflowStatus)</span>
+                        <a class="machine-link" href="@($"/ie-supervision/machine-{Uri.EscapeDataString(machine.Id)}")">
+                            <div class="card machine-card shadow-sm border-0">
+                                <div class="card-body py-2 px-2">
+                                    <div class="d-flex justify-content-between align-items-center">
+                                        <strong class="small">@machine.Label</strong>
+                                        <span class="badge @GetStatusBadgeClass(state?.WorkflowStatus)">@ShortState(state?.WorkflowStatus)</span>
+                                    </div>
+                                    <div class="small text-muted">@machine.Subtitle</div>
                                 </div>
-                                <div class="small text-muted">@machine.Subtitle</div>
                             </div>
-                        </div>
+                        </a>
                     </div>
                 }
 
-                @foreach (var arrow in ArrowNodes)
-                {
-                    <div style="@GetArrowStyle(arrow.X, arrow.Y)">→</div>
-                }
-
                 <div style="@GetNodeStyle(2.0, 5.7)">
-                    <div class="card border-warning">
+                                        <div class="card machine-card border-warning">
                         <div class="card-body py-2 px-2">
                             <strong class="small">Charging Station</strong>
                         </div>
@@ -77,7 +76,7 @@
                 </div>
 
                 <div style="@GetNodeStyle(16.5, 3.5)">
-                    <div class="card border-success">
+                                        <div class="card machine-card border-success">
                         <div class="card-body py-2 px-2">
                             <strong class="small">Warehouse</strong>
                         </div>
@@ -86,7 +85,11 @@
 
                 @if (RobotMarkerStyle is not null)
                 {
-                    <div style="@RobotMarkerStyle" title="Robot"></div>
+                                        <div class="robot-marker" style="@RobotMarkerStyle" title="Robot">
+                                                <span class="robot-ping"></span>
+                                                <span class="robot-core"></span>
+                                                <span class="robot-heading"></span>
+                                        </div>
                 }
             </div>
         </div>
@@ -94,15 +97,121 @@
 </div>
 
 <style>
-.virtual-map-wrapper { overflow: auto; }
+.virtual-map-wrapper { overflow: auto; border-radius: .75rem; }
 .virtual-map-grid {
   position: relative;
+    background-color: #0f172a;
+    background-image:
+        radial-gradient(circle at 20% 20%, rgba(59,130,246,.08) 0%, transparent 42%),
+        radial-gradient(circle at 82% 28%, rgba(16,185,129,.09) 0%, transparent 46%),
+        linear-gradient(to right, rgba(148,163,184,.12) 1px, transparent 1px),
+        linear-gradient(to bottom, rgba(148,163,184,.12) 1px, transparent 1px);
+    box-shadow: inset 0 0 0 1px rgba(148,163,184,.2), 0 12px 30px rgba(15,23,42,.25);
+    border: 1px solid rgba(148,163,184,.3);
+    border-radius: .75rem;
+    overflow: hidden;
+    color: #e5e7eb;
+    background-size: auto, auto, 40px 40px, 40px 40px;
+}
+
+.zone-panel {
+    display: flex;
+    align-items: flex-start;
+    justify-content: flex-start;
+    color: #e2e8f0;
+    backdrop-filter: blur(2px);
+}
+
+.zone-mkc {
+    box-shadow: inset 0 0 0 1px rgba(59,130,246,.35);
+}
+
+.zone-warehouse {
+    box-shadow: inset 0 0 0 1px rgba(16,185,129,.4);
+}
+
+.machine-card {
+    background: rgba(15, 23, 42, .72);
+    border: 1px solid rgba(148, 163, 184, .35);
+    color: #e5e7eb;
+}
+
+.machine-card .text-muted {
+    color: #cbd5e1 !important;
+}
+
+.machine-link {
+    display: block;
+    text-decoration: none;
+    color: inherit;
+}
+
+.machine-link:hover .machine-card {
+    border-color: rgba(96,165,250,.75);
+    box-shadow: 0 0 0 1px rgba(96,165,250,.45), 0 10px 20px rgba(15,23,42,.35);
+}
+
+.robot-marker {
+    position: absolute;
+    width: 20px;
+    height: 20px;
+    z-index: 40;
+    transition: left .85s cubic-bezier(.22,.61,.36,1), top .85s cubic-bezier(.22,.61,.36,1);
+}
+
+.robot-ping {
+    position: absolute;
+    inset: -8px;
+    border-radius: 999px;
+    border: 2px solid rgba(248,113,113,.55);
+    animation: ping 1.6s ease-out infinite;
+}
+
+.robot-core {
+    position: absolute;
+    inset: 2px;
+    border-radius: 999px;
+    background: radial-gradient(circle at 35% 35%, #fecaca 0%, #ef4444 55%, #b91c1c 100%);
+    box-shadow: 0 0 0 2px #ffffff, 0 0 14px rgba(248,113,113,.65);
+}
+
+.robot-heading {
+    position: absolute;
+    left: 50%;
+    top: -10px;
+    width: 0;
+    height: 0;
+    border-left: 5px solid transparent;
+    border-right: 5px solid transparent;
+    border-bottom: 9px solid #fca5a5;
+    transform-origin: 50% 20px;
+    transform: translateX(-50%) rotate(var(--heading-deg, 0deg));
+    transition: transform .7s ease;
+    filter: drop-shadow(0 0 6px rgba(252,165,165,.6));
+}
+
+@@keyframes ping {
+    0% { transform: scale(.75); opacity: .85; }
+    100% { transform: scale(1.5); opacity: 0; }
+}
+
+@@media (prefers-reduced-motion: reduce) {
+    .robot-marker,
+    .robot-heading {
+        transition: none;
+    }
+
+    .robot-ping {
+        animation: none;
+    }
+}
+
+.virtual-map-grid {
   background-image:
-    linear-gradient(to right, rgba(108,117,125,.16) 1px, transparent 1px),
-    linear-gradient(to bottom, rgba(108,117,125,.16) 1px, transparent 1px);
-  background-size: 40px 40px;
-  border: 1px solid var(--bs-border-color);
-  border-radius: .5rem;
+        radial-gradient(circle at 20% 20%, rgba(59,130,246,.08) 0%, transparent 42%),
+        radial-gradient(circle at 82% 28%, rgba(16,185,129,.09) 0%, transparent 46%),
+        linear-gradient(to right, rgba(148,163,184,.12) 1px, transparent 1px),
+        linear-gradient(to bottom, rgba(148,163,184,.12) 1px, transparent 1px);
 }
 </style>
 
@@ -120,13 +229,6 @@
         ("Zeta2", "ZETA2", "Assembly", 4.1, 3.5),
         ("Zeta1", "ZETA1", "Quality", 6.2, 3.5),
         ("Omega", "OMEGA", "Packaging", 8.3, 3.5)
-    ];
-
-    private static readonly (double X, double Y)[] ArrowNodes =
-    [
-        (3.05, 3.5),
-        (5.15, 3.5),
-        (7.25, 3.5)
     ];
 
     protected override async Task OnInitializedAsync()
@@ -177,9 +279,9 @@
     private WorkflowMachineState? GetMachineState(string machineId)
         => _machines.FirstOrDefault(x => string.Equals(x.MachineId, machineId, StringComparison.OrdinalIgnoreCase));
 
-    private string MapWidthPx => $"{Math.Max(_latestMap?.Width ?? 1200, 1000)}px";
+    private string MapWidthPx => $"{Math.Max(_latestMap?.Width ?? 1200, 1450)}px";
 
-    private string MapHeightPx => $"{Math.Max(_latestMap?.Height ?? 700, 560)}px";
+    private string MapHeightPx => $"{Math.Max(_latestMap?.Height ?? 700, 720)}px";
 
     private string? RobotMarkerStyle
     {
@@ -191,7 +293,8 @@
                 return null;
             }
 
-            return $"position:absolute; left:{pose.Value.X - 8:0.##}px; top:{pose.Value.Y - 8:0.##}px; width:16px; height:16px; border-radius:50%; background:var(--bs-danger); border:2px solid var(--bs-white); box-shadow:0 0 0 1px var(--bs-dark); z-index:40;";
+            var heading = ((_latestTelemetry?.Theta ?? 0d) * 180d / Math.PI) % 360d;
+            return $"left:{pose.Value.X - 10:0.##}px; top:{pose.Value.Y - 10:0.##}px; --heading-deg:{heading:0.##}deg;";
         }
     }
 
@@ -223,18 +326,12 @@
             return "display:none;";
         }
 
-        return $"position:absolute; left:{pose.Value.X - 70:0.##}px; top:{pose.Value.Y - 42:0.##}px; width:140px; z-index:20;";
-    }
+        var mapWidth = Math.Max(_latestMap?.Width ?? 1200, 1450d);
+        var mapHeight = Math.Max(_latestMap?.Height ?? 700, 720d);
+        var left = Math.Clamp(pose.Value.X - 70d, 8d, mapWidth - 148d);
+        var top = Math.Clamp(pose.Value.Y - 42d, 8d, mapHeight - 92d);
 
-    private string GetArrowStyle(double worldX, double worldY)
-    {
-        var pose = ToPixel(worldX, worldY);
-        if (pose is null)
-        {
-            return "display:none;";
-        }
-
-        return $"position:absolute; left:{pose.Value.X - 10:0.##}px; top:{pose.Value.Y - 15:0.##}px; font-size:24px; color:var(--bs-primary); z-index:15;";
+        return $"position:absolute; left:{left:0.##}px; top:{top:0.##}px; width:140px; z-index:20;";
     }
 
     private RobotPixelPose? ToPixel(double worldX, double worldY)

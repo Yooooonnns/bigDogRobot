@@ -85,6 +85,35 @@ public sealed class WorkflowService : IWorkflowService
         }
     }
 
+    public async Task<WorkflowMachineState> ClearCurrentOperatorAsync(string machineId, CancellationToken cancellationToken = default)
+    {
+        await _lock.WaitAsync(cancellationToken);
+        try
+        {
+            var state = GetExisting(machineId);
+
+            if (string.IsNullOrWhiteSpace(state.CurrentOperatorId))
+            {
+                return state;
+            }
+
+            var updated = state with
+            {
+                CurrentOperatorId = null,
+                LastUpdatedUtc = DateTimeOffset.UtcNow
+            };
+
+            _states[state.MachineId] = updated;
+            var workflowEvent = AppendEvent(updated.MachineId, "operator_cleared", updated.WorkflowStatus, "operator cleared (shift ended);");
+            await PersistStateAndEventAsync(updated, workflowEvent, cancellationToken);
+            return updated;
+        }
+        finally
+        {
+            _lock.Release();
+        }
+    }
+
     public async Task<WorkflowMachineState> CompleteChecklistAsync(string machineId, CancellationToken cancellationToken = default)
     {
         await _lock.WaitAsync(cancellationToken);

@@ -6,7 +6,6 @@ using BigDog.Gateway.Robotics;
 using BigDog.Gateway.Services;
 using BigDog.Gateway.Workflow;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.Data.Sqlite;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -44,12 +43,13 @@ using (var scope = app.Services.CreateScope())
 	using var dbContext = dbContextFactory.CreateDbContext();
 	dbContext.Database.EnsureCreated();
 
-	try
+	var hasCurrentOperatorIdColumn = dbContext.Database
+		.SqlQueryRaw<int>("SELECT 1 FROM pragma_table_info('WorkflowMachines') WHERE name = 'CurrentOperatorId' LIMIT 1")
+		.Any();
+
+	if (!hasCurrentOperatorIdColumn)
 	{
 		dbContext.Database.ExecuteSqlRaw("ALTER TABLE WorkflowMachines ADD COLUMN CurrentOperatorId TEXT NULL;");
-	}
-	catch (SqliteException ex) when (ex.SqliteErrorCode == 1 && ex.Message.Contains("duplicate column name", StringComparison.OrdinalIgnoreCase))
-	{
 	}
 }
 
@@ -89,6 +89,23 @@ app.MapPost("/api/workflow/{machineId}/operator", async (string machineId, Workf
 	try
 	{
 		var state = await workflowService.UpdateCurrentOperatorAsync(machineId, request.OperatorId, cancellationToken);
+		return Results.Ok(state);
+	}
+	catch (KeyNotFoundException ex)
+	{
+		return Results.NotFound(new { message = ex.Message });
+	}
+	catch (InvalidOperationException ex)
+	{
+		return Results.BadRequest(new { message = ex.Message });
+	}
+});
+
+app.MapPost("/api/workflow/{machineId}/operator/clear", async (string machineId, IWorkflowService workflowService, CancellationToken cancellationToken) =>
+{
+	try
+	{
+		var state = await workflowService.ClearCurrentOperatorAsync(machineId, cancellationToken);
 		return Results.Ok(state);
 	}
 	catch (KeyNotFoundException ex)
